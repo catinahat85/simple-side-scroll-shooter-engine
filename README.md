@@ -6,6 +6,27 @@
 
 A lightweight, zero-dependency vanilla JavaScript 2D/2.5D retro game engine extracted for building pixel-art beat-'em-ups, side-scrolling platformers, and run-and-gun shooters.
 
+## Sample Games
+
+Screenshots showing what you can build with the engine.
+
+### Mayor of Pennsylvania
+
+A 2.5D co-op beat-'em-up with boss fights, sprite art, and street hazards.
+
+<p align="center">
+  <img src="assets/screenshots/mayor-boss-fight.png" alt="Naomi and Oliver fighting the boss Pretzel Pete on a city street" width="48%">
+  <img src="assets/screenshots/mayor-street-brawl.png" alt="Naomi running past traffic with Pretzel Pete and a suited enemy on either side" width="48%">
+</p>
+
+### Built-in demo
+
+The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
+
+<p align="center">
+  <img src="assets/screenshots/demo-side-scroll.png" alt="Side-scroll demo with a player, crate, enemy, and platforms" width="70%">
+</p>
+
 ## Core Architecture
 
 - **Fixed 60Hz Timestep (`src/engine.js`)**: Accumulator-based `requestAnimationFrame` loop (`STEP = 1/60`) with virtual pixel-art buffer scaling (`256x224` default, nearest-neighbor), hitstop freeze frames, screen shake, and screen flash.
