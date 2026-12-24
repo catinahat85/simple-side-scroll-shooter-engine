@@ -12,6 +12,8 @@ Screenshots showing what you can build with the engine.
 
 ### Mayor of Pennsylvania: Naomi's Rescue
 
+[Play it at bitc.party](https://bitc.party)
+
 A 2.5D co-op beat-'em-up with boss fights, sprite art, and street hazards.
 
 <p align="center">
