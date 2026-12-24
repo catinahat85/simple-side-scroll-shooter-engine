@@ -14,6 +14,11 @@ A lightweight, zero-dependency vanilla JavaScript 2D/2.5D retro game engine extr
   - Axis-separated 2D tile-grid AABB collision (`#` solid tiles, `-` one-way platforms).
   - Coyote time, jump buffering, variable jump height, drop-through platforms, springs, moving lifts, and pushable falling crates.
   - 8-way aiming and configurable projectile weapons (blaster, spread shotgun with recoil, gravity-affected flamer).
+- **16-Bit Web Audio Synth Engine (`src/audio.js`)**:
+  - Zero-dependency procedural Web Audio API synthesizer with standard waveforms, 2-operator FM voices (Genesis YM2612 style), quantized sample-and-hold noise drums, dynamics limiter, iOS silent-switch unlock, and a lookahead 16th-note step sequencer.
+- **Online 4-Player Multiplayer Transport (`src/net.js`)**:
+  - Host-authoritative room/code lobby layer where guests transmit 16-bit input bitmasks over MQTT and the host streams canvas video + Web Audio over WebRTC (with automatic JPEG frame relay fallback).
+  - Requires optional external open-source libraries [MQTT.js](https://github.com/mqttjs/MQTT.js) (MIT) and [PeerJS](https://github.com/peers/peerjs) (MIT) only if you use online multiplayer.
 
 ## Quick Start
 
