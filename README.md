@@ -10,7 +10,7 @@ A lightweight, zero-dependency vanilla JavaScript 2D/2.5D retro game engine extr
 
 Screenshots showing what you can build with the engine.
 
-### Mayor of Pennsylvania
+### Mayor of Pennsylvania: Naomi's Rescue
 
 A 2.5D co-op beat-'em-up with boss fights, sprite art, and street hazards.
 
