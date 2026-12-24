@@ -1,0 +1,9 @@
+/**
+ * S-Squared — Simple Side Scroll & Shooter Engine
+ * Public entry point exporting all core engine modules.
+ */
+
+export { Engine } from "./engine.js";
+export { InputManager, BTN } from "./input.js";
+export { BeatEmUpWorld } from "./beatemup.js";
+export { SideScrollWorld, DEFAULT_WEAPONS } from "./sidescroll.js";

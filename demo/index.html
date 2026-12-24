@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>S-Squared Engine Demo</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #0d0f18;
+    color: #e2e8f0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    gap: 12px;
+  }
+  canvas {
+    border: 2px solid #334155;
+    image-rendering: pixelated;
+    max-width: 95vw;
+    height: auto;
+  }
+  .bar {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 13px;
+  }
+  button {
+    background: #1e293b;
+    color: #f8fafc;
+    border: 1px solid #475569;
+    padding: 6px 12px;
+    cursor: pointer;
+    font: inherit;
+  }
+  button.active {
+    background: #e63946;
+    border-color: #ff9aa2;
+  }
+</style>
+</head>
+<body>
+<div class="bar">
+  <strong>S-Squared Engine</strong>
+  <button id="btn-side" class="active">2D Side-Scroll &amp; Shooter</button>
+  <button id="btn-brawler">2.5D Beat-'Em-Up</button>
+  <span>Arrows/WASD: Move | Z: Attack/Shoot | X/Space: Jump | C: Special/Swap</span>
+</div>
+<canvas id="game" width="768" height="672"></canvas>
+
+<script type="module">
+import { Engine, InputManager, BeatEmUpWorld, SideScrollWorld } from "../src/index.js";
+
+const canvas = document.getElementById("game");
+const engine = new Engine({ canvas, width: 256, height: 224, fps: 60 });
+const input = new InputManager();
+
+function createSideScrollScene() {
+  const world = new SideScrollWorld({ cols: 60, rows: 14 });
+  world.fillTiles(0, 11, 59, 13, "#");
+  world.fillTiles(14, 11, 16, 13, "."); // gap
+  world.fillTiles(8, 8, 12, 8, "-");    // one-way platform
+  world.fillTiles(18, 7, 22, 7, "-");
+  world.fillTiles(26, 9, 28, 10, "#");  // solid block
+  world.lifts.push({ kind: "h", x0: 210, y: 120, x: 210, w: 36, range: 64, speed: 0.03, dx: 0 });
+  world.crates.push({ x: 110, y: 140, w: 24, h: 24, vy: 0 });
+  world.springs.push({ x: 380, y: 176, power: -9.5 });
+
+  const player = world.createBody({ x: 40, y: 160 });
+  world.players.push(player);
+  for (const ex of [200, 320, 480, 620]) {
+    world.enemies.push(world.createBody({ x: ex, y: 176, w: 14, h: 26, hp: 30, weapons: [] }));
+  }
+
+  return {
+    update(eng) {
+      input.poll();
+      world.updateWorldObjects();
+      world.updatePlayer(player, input.curr[0], input.down[0], eng);
+      world.updateShots(eng);
+      for (const e of world.enemies) {
+        if (e.flashT > 0) e.flashT--;
+      }
+      world.enemies = world.enemies.filter((e) => e.hp > 0);
+      world.updateCamera();
+    },
+    render(ctx) {
+      ctx.fillStyle = "#162033";
+      ctx.fillRect(0, 0, world.screenW, world.screenH);
+      ctx.save();
+      ctx.translate(-Math.round(world.camX), -Math.round(world.camY));
+
+      const TS = world.tileSize;
+      for (let y = 0; y < world.rows; y++) {
+        for (let x = 0; x < world.cols; x++) {
+          const ch = world.map[y][x];
+          if (ch === "#") {
+            ctx.fillStyle = "#334155";
+            ctx.fillRect(x * TS, y * TS, TS, TS);
+            ctx.fillStyle = "#475569";
+            ctx.fillRect(x * TS, y * TS, TS, 3);
+          } else if (ch === "-") {
+            ctx.fillStyle = "#f59e0b";
+            ctx.fillRect(x * TS, y * TS, TS, 4);
+          }
+        }
+      }
+
+      for (const l of world.lifts) {
+        ctx.fillStyle = "#38bdf8";
+        ctx.fillRect(Math.round(l.x), Math.round(l.y), l.w, 6);
+      }
+      for (const c of world.crates) {
+        ctx.fillStyle = "#b45309";
+        ctx.fillRect(Math.round(c.x), Math.round(c.y), c.w, c.h);
+      }
+      for (const sp of world.springs) {
+        ctx.fillStyle = "#ef4444";
+        ctx.fillRect(sp.x - 8, sp.y - 6, 16, 6);
+      }
+      for (const e of world.enemies) {
+        ctx.fillStyle = e.flashT > 0 ? "#ffffff" : "#e63946";
+        ctx.fillRect(Math.round(e.x - e.w / 2), Math.round(e.y - e.h), e.w, e.h);
+      }
+
+      // Player
+      ctx.fillStyle = "#22c55e";
+      ctx.fillRect(Math.round(player.x - player.w / 2), Math.round(player.y - player.h), player.w, player.h);
+
+      // Shots
+      for (const b of world.shots) {
+        ctx.fillStyle = b.color;
+        ctx.fillRect(Math.round(b.x - 2), Math.round(b.y - 2), 4, 4);
+      }
+      ctx.restore();
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "8px monospace";
+      const w = player.weapons[0];
+      ctx.fillText(`MODE: 2D SHOOTER | WPN: ${w.key.toUpperCase()} (${w.ammo}) | FOES: ${world.enemies.length}`, 6, 12);
+    },
+  };
+}
+
+function createBeatEmUpScene() {
+  const world = new BeatEmUpWorld({ stageWidth: 800 });
+  const player = world.createFighter({ x: 64, y: 174 });
+  world.players.push(player);
+  world.enemies.push(world.createFighter({ x: 180, y: 162, hp: 50, flankSide: 1 }));
+  world.enemies.push(world.createFighter({ x: 210, y: 192, hp: 50, flankSide: -1 }));
+  world.enemies.push(world.createFighter({ x: 230, y: 174, hp: 90, isBoss: true, guard: true }));
+
+  return {
+    update(eng) {
+      input.poll();
+      world.updatePlayer(player, input.curr[0], input.down[0], eng);
+      world.updateEnemies(eng);
+      world.updateCamera();
+      for (let i = world.popups.length - 1; i >= 0; i--) {
+        world.popups[i].y -= 0.4;
+        if (--world.popups[i].life <= 0) world.popups.splice(i, 1);
+      }
+    },
+    render(ctx) {
+      ctx.fillStyle = "#1e1b4b";
+      ctx.fillRect(0, 0, world.screenW, world.playTop);
+      ctx.fillStyle = "#374151";
+      ctx.fillRect(0, world.playTop, world.screenW, world.screenH - world.playTop);
+
+      ctx.save();
+      ctx.translate(-Math.round(world.camX), 0);
+
+      const entities = [...world.players, ...world.enemies].sort((a, b) => a.y - b.y);
+      for (const e of entities) {
+        // Ground shadow
+        ctx.fillStyle = "rgba(0,0,0,0.4)";
+        ctx.fillRect(Math.round(e.x - 8), Math.round(e.y - 2), 16, 4);
+
+        const isP = e === player;
+        ctx.fillStyle = e.flashT > 0 ? "#ffffff" : isP ? "#22c55e" : e.isBoss ? "#f59e0b" : "#e63946";
+        const h = e.state === "down" ? 12 : 30;
+        const w = e.state === "down" ? 24 : (e.isBoss ? 18 : 14);
+        ctx.fillRect(Math.round(e.x - w / 2), Math.round(e.y - e.z - h), w, h);
+
+        // Melee hitbox indicator
+        if (isP && (e.state === "attack" || e.state === "jumpkick")) {
+          ctx.fillStyle = "#fde047";
+          ctx.fillRect(Math.round(e.x + e.dir * 8), Math.round(e.y - e.z - 22), e.dir * 16, 6);
+        }
+      }
+
+      ctx.font = "8px monospace";
+      for (const pop of world.popups) {
+        ctx.fillStyle = pop.color;
+        ctx.fillText(pop.text, Math.round(pop.x - 10), Math.round(pop.y));
+      }
+      ctx.restore();
+
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "8px monospace";
+      ctx.fillText(`MODE: 2.5D BRAWLER | PWR: ${player.power} | FOES: ${world.enemies.length}`, 6, 12);
+    },
+  };
+}
+
+const btnSide = document.getElementById("btn-side");
+const btnBrawler = document.getElementById("btn-brawler");
+
+btnSide.onclick = () => {
+  btnSide.classList.add("active");
+  btnBrawler.classList.remove("active");
+  engine.setScene(createSideScrollScene());
+};
+btnBrawler.onclick = () => {
+  btnBrawler.classList.add("active");
+  btnSide.classList.remove("active");
+  engine.setScene(createBeatEmUpScene());
+};
+
+engine.setScene(createSideScrollScene());
+engine.start();
+</script>
+</body>
+</html>

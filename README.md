@@ -1,0 +1,30 @@
+# Simple Side Scroll & Shooter Engine (S-Squared)
+
+A lightweight, zero-dependency vanilla JavaScript 2D/2.5D retro game engine extracted for building pixel-art beat-'em-ups, side-scrolling platformers, and run-and-gun shooters.
+
+## Core Architecture
+
+- **Fixed 60Hz Timestep (`src/engine.js`)**: Accumulator-based `requestAnimationFrame` loop (`STEP = 1/60`) with virtual pixel-art buffer scaling (`256x224` default, nearest-neighbor), hitstop freeze frames, screen shake, and screen flash.
+- **16-Bit Input Bitmask (`src/input.js`)**: Packs Keyboard, Gamepad API, and external touch/network inputs into SNES-style 16-bit integer bitmasks (`curr`, `prev`, `down`, `up`) for up to 4 players.
+- **2.5D Beat-'Em-Up Engine (`src/beatemup.js`)**:
+  - Ground-plane `(x, y)` depth belt with vertical elevation `(z)` gravity and multi-bounce knockdowns.
+  - 4-hit buffered ground combos, double-tap dashing, airborne jump kicks, and AoE specials.
+  - Axis-aligned melee hitboxes with per-swing `Set` multi-hit prevention, directional shields, boss aerial guard reads, solid cylinder body-blocking, and flanking AI with sibling separation.
+- **2D Side-Scroll & Shooter Engine (`src/sidescroll.js`)**:
+  - Axis-separated 2D tile-grid AABB collision (`#` solid tiles, `-` one-way platforms).
+  - Coyote time, jump buffering, variable jump height, drop-through platforms, springs, moving lifts, and pushable falling crates.
+  - 8-way aiming and configurable projectile weapons (blaster, spread shotgun with recoil, gravity-affected flamer).
+
+## Quick Start
+
+Serve the repository with any static file server (ES modules require HTTP):
+
+```bash
+python3 -m http.server 8080
+```
+
+Then open `http://localhost:8080/demo/` to test both the **2D Side-Scroll & Shooter** mode and the **2.5D Beat-'Em-Up** mode.
+
+## License
+
+MIT
