@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.png" alt="S-Squared logo" width="240">
+</p>
+
 # Simple Side Scroll & Shooter Engine (S-Squared)
 
 A lightweight, zero-dependency vanilla JavaScript 2D/2.5D retro game engine extracted for building pixel-art beat-'em-ups, side-scrolling platformers, and run-and-gun shooters.
@@ -32,4 +36,4 @@ Then open `http://localhost:8080/demo/` to test both the **2D Side-Scroll & Shoo
 
 ## License
 
-MIT
+Released under the [MIT License](LICENSE). Copyright (c) 2026 JKHZ.
