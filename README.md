@@ -72,6 +72,23 @@ The demo also runs on phones and tablets with on-screen controls.
 | Shoulders (`L`, `R`) | | | LB or LT, RB or RT |
 | Start / Select | Enter / Tab | | Start / Select |
 
+### Touch controls
+
+In landscape, the controls sit in the side bars. The demo shows three buttons, and the default set shows six.
+
+<p align="center">
+  <img src="assets/screenshots/touch-landscape-demo.png" alt="Demo in landscape with the thumb stick on the left and SHOOT, JUMP and SWAP on the right" width="48%">
+  <img src="assets/screenshots/touch-landscape-full.png" alt="Default buttons in landscape with the stick pushed up and right and JUMP held" width="48%">
+</p>
+
+In portrait, the controls move to the bottom of the screen.
+
+<p align="center">
+  <img src="assets/screenshots/touch-portrait-demo.png" alt="Demo in portrait with the stick and SHOOT, JUMP and SWAP below the picture" width="30%">
+  <img src="assets/screenshots/touch-portrait-full.png" alt="Default buttons in portrait with START and BACK above the stick" width="30%">
+  <img src="assets/screenshots/touch-portrait-small.png" alt="Default buttons in portrait on a smaller phone" width="30%">
+</p>
+
 Add touch controls to your own game:
 
 ```js
