@@ -33,6 +33,7 @@ The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
 
 - **Fixed 60Hz Timestep (`src/engine.js`)**: Accumulator-based `requestAnimationFrame` loop (`STEP = 1/60`) with virtual pixel-art buffer scaling (`256x224` default, nearest-neighbor), hitstop freeze frames, screen shake, and screen flash.
 - **16-Bit Input Bitmask (`src/input.js`)**: Packs Keyboard, Gamepad API, and external touch/network inputs into SNES-style 16-bit integer bitmasks (`curr`, `prev`, `down`, `up`) for up to 4 players.
+- **On-Screen Touch Controls (`src/touch.js`)**: Optional 8-way D-pad and button cluster with multi-touch. Appears on touch devices and hides when the player uses a keyboard or gamepad.
 - **2.5D Beat-'Em-Up Engine (`src/beatemup.js`)**:
   - Ground-plane `(x, y)` depth belt with vertical elevation `(z)` gravity and multi-bounce knockdowns.
   - 4-hit buffered ground combos, double-tap dashing, airborne jump kicks, and AoE specials.
@@ -56,6 +57,34 @@ python3 -m http.server 8080
 ```
 
 Then open `http://localhost:8080/demo/` to test both the **2D Side-Scroll & Shooter** mode and the **2.5D Beat-'Em-Up** mode.
+
+The demo also runs on phones and tablets with on-screen controls.
+
+## Controls
+
+| Action | Player 1 keys | Player 2 keys | Gamepad (Xbox / PlayStation) |
+| --- | --- | --- | --- |
+| Move | Arrows or WASD | I J K L | Left stick or D-pad |
+| Attack / Shoot (`Y`) | Z | U | X / Square |
+| Jump (`B`) | X or Space | O | A / Cross |
+| Special / Swap (`A`) | C or Left Shift | P | B / Circle |
+| Alt (`X`) | V | | Y / Triangle |
+| Shoulders (`L`, `R`) | | | LB or LT, RB or RT |
+| Start / Select | Enter / Tab | | Start / Select |
+
+Add touch controls to your own game:
+
+```js
+import { InputManager, TouchControls } from "./src/index.js";
+
+const input = new InputManager();
+new TouchControls(input, {
+  buttons: ["Y", "B", "A", "START"], // any of Y B A X L R START SELECT BACK
+  labels: { Y: "HIT", B: "JUMP" },
+});
+```
+
+`TouchControls` drives player 1 by default. Pass `player` to choose another slot (0-indexed).
 
 ## License
 
