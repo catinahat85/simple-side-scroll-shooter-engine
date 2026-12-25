@@ -46,6 +46,21 @@
   body.touch { justify-content: flex-start; padding-top: calc(8px + env(safe-area-inset-top, 0px)); gap: 8px; }
   body.touch .bar { padding: 0 8px; }
   body.touch .bar span, body.touch .bar strong { display: none; }
+  body.touch canvas { border: 0; touch-action: none; }
+  @media (orientation: landscape) {
+    /* Full-height picture on a 16:9 stage. The touch controls sit in the side bars. */
+    body.touch canvas {
+      position: fixed; inset: 0; margin: auto; object-fit: contain;
+      width: min(100vw, 100vh * 16 / 9); height: min(100vh, 100vw * 9 / 16);
+      width: min(100vw, 100dvh * 16 / 9); height: min(100dvh, 100vw * 9 / 16);
+      max-width: none; max-height: none;
+    }
+    body.touch .bar {
+      position: fixed; z-index: 1001; flex-direction: column; align-items: stretch; padding: 0;
+      top: 8px; left: calc(8px + env(safe-area-inset-left, 0px)); width: 15vw; font-size: 10px;
+    }
+    body.touch .bar img { display: none; }
+  }
 </style>
 </head>
 <body>
