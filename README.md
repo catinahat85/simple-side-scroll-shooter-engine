@@ -1,6 +1,33 @@
+<p align="center">
+  <img src="assets/logo.png" alt="S-Squared logo" width="240">
+</p>
+
 # Simple Side Scroll & Shooter Engine (S-Squared)
 
 A lightweight, zero-dependency vanilla JavaScript 2D/2.5D retro game engine extracted for building pixel-art beat-'em-ups, side-scrolling platformers, and run-and-gun shooters.
+
+## Sample Games
+
+Screenshots showing what you can build with the engine.
+
+### Mayor of Pennsylvania: Naomi's Rescue
+
+[Play it at bitc.party](https://bitc.party)
+
+A 2.5D co-op beat-'em-up with boss fights, sprite art, and street hazards.
+
+<p align="center">
+  <img src="assets/screenshots/mayor-boss-fight.png" alt="Naomi and Oliver fighting the boss Pretzel Pete on a city street" width="48%">
+  <img src="assets/screenshots/mayor-street-brawl.png" alt="Naomi running past traffic with Pretzel Pete and a suited enemy on either side" width="48%">
+</p>
+
+### Built-in demo
+
+The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
+
+<p align="center">
+  <img src="assets/screenshots/demo-side-scroll.png" alt="Side-scroll demo with a player, crate, enemy, and platforms" width="70%">
+</p>
 
 ## Core Architecture
 
@@ -32,4 +59,4 @@ Then open `http://localhost:8080/demo/` to test both the **2D Side-Scroll & Shoo
 
 ## License
 
-MIT
+Released under the [MIT License](LICENSE). Copyright (c) 2026 JKHZ.
