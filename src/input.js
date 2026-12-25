@@ -24,9 +24,9 @@ const DEFAULT_P1_KEYS = {
   ArrowDown: BTN.DOWN, KeyS: BTN.DOWN,
   ArrowLeft: BTN.LEFT, KeyA: BTN.LEFT,
   ArrowRight: BTN.RIGHT, KeyD: BTN.RIGHT,
-  KeyZ: BTN.Y, KeyJ: BTN.Y,
-  KeyX: BTN.B, Space: BTN.B, KeyK: BTN.B,
-  KeyC: BTN.A, KeyL: BTN.A, ShiftLeft: BTN.A,
+  KeyZ: BTN.Y,
+  KeyX: BTN.B, Space: BTN.B,
+  KeyC: BTN.A, ShiftLeft: BTN.A,
   KeyV: BTN.X,
   Enter: BTN.START,
   Escape: BTN.BACK, Backspace: BTN.BACK,
@@ -54,12 +54,18 @@ export class InputManager {
     this.down = new Uint16Array(this.maxPlayers);
     this.up = new Uint16Array(this.maxPlayers);
     this.externalMask = new Uint16Array(this.maxPlayers);
+    this.externalTaps = new Uint16Array(this.maxPlayers); // presses not yet seen by poll()
+
+    /** Device used most recently: "keyboard", "gamepad", or "touch". */
+    this.activeDevice = window.matchMedia?.("(pointer: coarse)").matches ? "touch" : "keyboard";
+    this._deviceListeners = new Set();
 
     this._onKeyDown = (e) => {
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
         e.preventDefault();
       }
       this.keys[e.code] = true;
+      if (this.keyMaps.some((km) => km && e.code in km)) this.setActiveDevice("keyboard");
     };
     this._onKeyUp = (e) => {
       this.keys[e.code] = false;
@@ -74,9 +80,22 @@ export class InputManager {
     window.removeEventListener("keyup", this._onKeyUp);
   }
 
+  setActiveDevice(device) {
+    if (device === this.activeDevice) return;
+    this.activeDevice = device;
+    for (const fn of this._deviceListeners) fn(device);
+  }
+
+  /** Call fn(device) whenever the active device changes. Returns an unsubscribe function. */
+  onDeviceChange(fn) {
+    this._deviceListeners.add(fn);
+    return () => this._deviceListeners.delete(fn);
+  }
+
   /** Inject touch or network bitmask for a player slot (0-indexed). */
   setExternalMask(playerIndex, mask) {
     if (playerIndex >= 0 && playerIndex < this.maxPlayers) {
+      this.externalTaps[playerIndex] |= mask & ~this.externalMask[playerIndex];
       this.externalMask[playerIndex] = mask & 0xffff;
     }
   }
@@ -87,7 +106,9 @@ export class InputManager {
 
     for (let pi = 0; pi < this.maxPlayers; pi++) {
       this.prev[pi] = this.curr[pi];
-      let mask = this.externalMask[pi];
+      // Include taps that started and ended between two polls.
+      let mask = this.externalMask[pi] | this.externalTaps[pi];
+      this.externalTaps[pi] = 0;
 
       // Keyboard mapping
       const km = this.keyMaps[pi];
@@ -100,18 +121,23 @@ export class InputManager {
       // Standard Gamepad API mapping
       const gp = pads[pi];
       if (gp && gp.connected) {
+        let padMask = 0;
         const axX = gp.axes[0] || 0;
         const axY = gp.axes[1] || 0;
-        if (axX < -0.35 || gp.buttons[14]?.pressed) mask |= BTN.LEFT;
-        if (axX > 0.35 || gp.buttons[15]?.pressed) mask |= BTN.RIGHT;
-        if (axY < -0.35 || gp.buttons[12]?.pressed) mask |= BTN.UP;
-        if (axY > 0.35 || gp.buttons[13]?.pressed) mask |= BTN.DOWN;
-        if (gp.buttons[0]?.pressed) mask |= BTN.B; // A / Cross -> Jump
-        if (gp.buttons[2]?.pressed) mask |= BTN.Y; // X / Square -> Attack
-        if (gp.buttons[1]?.pressed) mask |= BTN.A; // B / Circle -> Special
-        if (gp.buttons[3]?.pressed) mask |= BTN.X; // Y / Triangle -> Alt
-        if (gp.buttons[9]?.pressed) mask |= BTN.START;
-        if (gp.buttons[8]?.pressed) mask |= BTN.SELECT;
+        if (axX < -0.35 || gp.buttons[14]?.pressed) padMask |= BTN.LEFT;
+        if (axX > 0.35 || gp.buttons[15]?.pressed) padMask |= BTN.RIGHT;
+        if (axY < -0.35 || gp.buttons[12]?.pressed) padMask |= BTN.UP;
+        if (axY > 0.35 || gp.buttons[13]?.pressed) padMask |= BTN.DOWN;
+        if (gp.buttons[0]?.pressed) padMask |= BTN.B; // A / Cross -> Jump
+        if (gp.buttons[2]?.pressed) padMask |= BTN.Y; // X / Square -> Attack
+        if (gp.buttons[1]?.pressed) padMask |= BTN.A; // B / Circle -> Special
+        if (gp.buttons[3]?.pressed) padMask |= BTN.X; // Y / Triangle -> Alt
+        if (gp.buttons[9]?.pressed) padMask |= BTN.START;
+        if (gp.buttons[8]?.pressed) padMask |= BTN.SELECT;
+        if (gp.buttons[4]?.pressed || gp.buttons[6]?.pressed) padMask |= BTN.L; // LB / LT
+        if (gp.buttons[5]?.pressed || gp.buttons[7]?.pressed) padMask |= BTN.R; // RB / RT
+        if (padMask) this.setActiveDevice("gamepad");
+        mask |= padMask;
       }
 
       this.curr[pi] = mask;

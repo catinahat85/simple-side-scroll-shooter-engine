@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>S-Squared Engine Demo</title>
 <link rel="icon" type="image/png" href="../assets/favicon.png">
 <style>
@@ -22,7 +22,8 @@
     border: 2px solid #334155;
     image-rendering: pixelated;
     max-width: 95vw;
-    height: auto;
+    max-height: calc(100vh - 76px);
+    max-height: calc(100dvh - 76px);
   }
   .bar {
     display: flex;
@@ -42,6 +43,9 @@
     background: #e63946;
     border-color: #ff9aa2;
   }
+  body.touch { justify-content: flex-start; padding-top: calc(8px + env(safe-area-inset-top, 0px)); gap: 8px; }
+  body.touch .bar { padding: 0 8px; }
+  body.touch .bar span, body.touch .bar strong { display: none; }
 </style>
 </head>
 <body>
@@ -55,11 +59,18 @@
 <canvas id="game" width="768" height="672"></canvas>
 
 <script type="module">
-import { Engine, InputManager, BeatEmUpWorld, SideScrollWorld } from "../src/index.js";
+import { Engine, InputManager, TouchControls, BeatEmUpWorld, SideScrollWorld } from "../src/index.js";
 
 const canvas = document.getElementById("game");
 const engine = new Engine({ canvas, width: 256, height: 224, fps: 60 });
 const input = new InputManager();
+new TouchControls(input, {
+  buttons: ["Y", "B", "A"],
+  labels: { Y: "SHOOT", B: "JUMP", A: "SWAP" },
+});
+const syncLayout = (device) => document.body.classList.toggle("touch", device === "touch");
+input.onDeviceChange(syncLayout);
+syncLayout(input.activeDevice);
 
 function createSideScrollScene() {
   const world = new SideScrollWorld({ cols: 60, rows: 14 });
