@@ -48,7 +48,66 @@ The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
   - Host-authoritative room/code lobby layer where guests transmit 16-bit input bitmasks over MQTT and the host streams canvas video + Web Audio over WebRTC (with automatic JPEG frame relay fallback).
   - Requires optional external open-source libraries [MQTT.js](https://github.com/mqttjs/MQTT.js) (MIT) and [PeerJS](https://github.com/peers/peerjs) (MIT) only if you use online multiplayer.
 
-## Quick Start
+## Install
+
+```bash
+npm install s-squared-engine
+```
+
+The package ships plain ES modules for the browser, so use it with a bundler such as Vite, or with an import map.
+
+```js
+import { Engine, InputManager, SideScrollWorld } from "s-squared-engine";
+
+const engine = new Engine({ width: 256, height: 224 });
+const input = new InputManager();
+const world = new SideScrollWorld({ cols: 60, rows: 14 });
+world.fillTiles(0, 11, 59, 13, "#");
+
+const player = world.createBody({ x: 40, y: 160 });
+world.players.push(player);
+
+engine.setScene({
+  update(eng) {
+    input.poll();
+    world.updateWorldObjects();
+    world.updatePlayer(player, input.curr[0], input.down[0], eng);
+    world.updateShots(eng);
+    world.updateCamera();
+  },
+  render(ctx) {
+    ctx.fillStyle = "#162033";
+    ctx.fillRect(0, 0, world.screenW, world.screenH);
+    ctx.save();
+    ctx.translate(-Math.round(world.camX), -Math.round(world.camY));
+    ctx.fillStyle = "#334155";
+    ctx.fillRect(0, 176, 960, 48);
+    ctx.fillStyle = "#22c55e";
+    ctx.fillRect(player.x - player.w / 2, player.y - player.h, player.w, player.h);
+    for (const shot of world.shots) {
+      ctx.fillStyle = shot.color;
+      ctx.fillRect(shot.x - 2, shot.y - 2, 4, 4);
+    }
+    ctx.restore();
+  },
+});
+engine.start();
+```
+
+The engine handles physics, input, and combat. Your scene draws everything.
+
+## Known Gaps
+
+Version 0.1.0 is an early release, and the API may change.
+
+- Built-in beat-'em-up enemies chase player 1 but do not attack, and they ignore other players.
+- `updateShots` does not check enemy shots against players.
+- Weapons keep firing at zero ammo.
+- Beat-'em-up special power does not refill on its own. Set `player.power` in your game code.
+- Online multiplayer defaults to a public MQTT broker with 6-digit room codes. Pass your own `mqttUrl` in production.
+- There are no TypeScript types or automated tests yet.
+
+## Run the Demo
 
 Serve the repository with any static file server (ES modules require HTTP):
 
@@ -92,7 +151,7 @@ In portrait, the controls move to the bottom of the screen.
 Add touch controls to your own game:
 
 ```js
-import { InputManager, TouchControls } from "./src/index.js";
+import { InputManager, TouchControls } from "s-squared-engine";
 
 const input = new InputManager();
 new TouchControls(input, {

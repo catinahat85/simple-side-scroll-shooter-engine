@@ -7,5 +7,30 @@
   "exports": {
     ".": "./src/index.js"
   },
+  "files": [
+    "src"
+  ],
+  "sideEffects": false,
+  "keywords": [
+    "game-engine",
+    "beat-em-up",
+    "platformer",
+    "shooter",
+    "side-scroller",
+    "retro",
+    "pixel-art",
+    "canvas",
+    "gamepad",
+    "touch-controls",
+    "multiplayer"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/catinahat85/simple-side-scroll-shooter-engine.git"
+  },
+  "homepage": "https://github.com/catinahat85/simple-side-scroll-shooter-engine#readme",
+  "bugs": {
+    "url": "https://github.com/catinahat85/simple-side-scroll-shooter-engine/issues"
+  },
   "license": "MIT"
 }
