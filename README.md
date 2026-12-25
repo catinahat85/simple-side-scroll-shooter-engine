@@ -33,7 +33,7 @@ The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
 
 - **Fixed 60Hz Timestep (`src/engine.js`)**: Accumulator-based `requestAnimationFrame` loop (`STEP = 1/60`) with virtual pixel-art buffer scaling (`256x224` default, nearest-neighbor), hitstop freeze frames, screen shake, and screen flash.
 - **16-Bit Input Bitmask (`src/input.js`)**: Packs Keyboard, Gamepad API, and external touch/network inputs into SNES-style 16-bit integer bitmasks (`curr`, `prev`, `down`, `up`) for up to 4 players.
-- **On-Screen Touch Controls (`src/touch.js`)**: Optional 8-way D-pad and button cluster with multi-touch. Appears on touch devices and hides when the player uses a keyboard or gamepad.
+- **On-Screen Touch Controls (`src/touch.js`)**: Optional floating thumb stick and round action buttons with multi-touch, using the same layout as Mayor of Pennsylvania. Appears on touch devices and hides when the player uses a keyboard or gamepad.
 - **2.5D Beat-'Em-Up Engine (`src/beatemup.js`)**:
   - Ground-plane `(x, y)` depth belt with vertical elevation `(z)` gravity and multi-bounce knockdowns.
   - 4-hit buffered ground combos, double-tap dashing, airborne jump kicks, and AoE specials.
@@ -81,10 +81,25 @@ const input = new InputManager();
 new TouchControls(input, {
   buttons: ["Y", "B", "A", "START"], // any of Y B A X L R START SELECT BACK
   labels: { Y: "HIT", B: "JUMP" },
+  tapToStart: () => inMenu, // optional: a tap outside the controls presses START
 });
 ```
 
-`TouchControls` drives player 1 by default. Pass `player` to choose another slot (0-indexed).
+With no options, the buttons are ATK (`Y`), JUMP (`B`), SPC (`A`), EMOTE (`L`), START, and BACK. `TouchControls` drives player 1 by default. Pass `player` to choose another slot (0-indexed).
+
+- The stick appears wherever the left thumb lands, and its base follows a long drag.
+- A thumb can slide from one button to another without lifting. A near miss in the right side bar presses the nearest button.
+- In portrait, the controls move to the bottom of the screen.
+- Taps on links, buttons, and form fields still reach your page. Add `data-s2-ignore` to protect any other element, and give page UI a `z-index` above 1000 to draw it over the controls.
+
+In landscape the controls expect a centered 16:9 stage with the picture at full height, which leaves them the side bars:
+
+```css
+canvas {
+  position: fixed; inset: 0; margin: auto; object-fit: contain; touch-action: none;
+  width: min(100vw, 100dvh * 16 / 9); height: min(100dvh, 100vw * 9 / 16);
+}
+```
 
 ## License
 
