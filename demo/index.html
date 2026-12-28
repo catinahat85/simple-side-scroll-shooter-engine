@@ -174,14 +174,23 @@ function createSideScrollScene() {
   };
 }
 
+const FOOD = { name: "FOOD", hp: 30, color: "#fb7185" };
+const CASH = { name: "CASH", power: 36, color: "#4ade80" };
+const BRICK = { kind: "throw", name: "BRICK", color: "#c2410c" };
+const BOMB = { kind: "throw", bomb: true, name: "BOMB", color: "#111827" };
+const BAT = { kind: "weapon", name: "BAT", hits: 5, color: "#d6a35c" };
+
 function createBeatEmUpScene() {
   let cleared = false;
   const world = new BeatEmUpWorld({ stageWidth: 800, onWaveClear: (_i, last) => { cleared = last; } });
   const player = world.createFighter({ x: 64, y: 174, lives: 3 });
   world.players.push(player);
+  world.spawnPickup(BRICK, 100, 174, 0);
+  world.spawnPickup(BAT, 340, 190, 0);
+  world.spawnPickup(BOMB, 640, 165, 0);
   world.setWaves([
-    { x: 0, enemies: [{ hp: 40 }, { hp: 40 }] },
-    { x: 220, enemies: [{ hp: 40 }, { hp: 30, ranged: true }, { hp: 40 }] },
+    { x: 0, enemies: [{ hp: 40, drop: CASH }, { hp: 40, drop: FOOD }] },
+    { x: 220, enemies: [{ hp: 40, drop: BRICK }, { hp: 30, ranged: true, drop: FOOD }, { hp: 40, drop: CASH }] },
     { x: 540, enemies: [{ hp: 90, isBoss: true, guard: true }, { hp: 30, ranged: true }] },
   ]);
 
@@ -191,6 +200,7 @@ function createBeatEmUpScene() {
       world.updatePlayer(player, input.curr[0], input.down[0], eng);
       world.updateEnemies(eng);
       world.updateProjectiles(eng);
+      world.updateItems(eng);
       if (world.allOut() && player.floorT > 90) eng.setScene(createBeatEmUpScene());
       world.updateCamera();
       world.updateWaves();
@@ -208,6 +218,14 @@ function createBeatEmUpScene() {
       ctx.save();
       ctx.translate(-Math.round(world.camX), 0);
 
+      const drawItem = (item, x, y) => {
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(Math.round(x - 5), Math.round(y - 9), 10, 9);
+        ctx.fillStyle = item.color;
+        ctx.fillRect(Math.round(x - 4), Math.round(y - 8), 8, 7);
+      };
+      for (const pk of world.pickups) drawItem(pk.item, pk.x, pk.y - pk.z);
+
       const entities = [...world.players, ...world.enemies].sort((a, b) => a.y - b.y);
       for (const e of entities) {
         // Ground shadow
@@ -219,6 +237,15 @@ function createBeatEmUpScene() {
         const h = e.state === "down" ? 12 : 30;
         const w = e.state === "down" ? 24 : (e.isBoss ? 18 : 14);
         ctx.fillRect(Math.round(e.x - w / 2), Math.round(e.y - e.z - h), w, h);
+
+        const held = e.holding || e.weapon;
+        if (held && e.state !== "down") drawItem(held, e.x + e.dir * 9, e.y - e.z - 12);
+
+        // Stunned
+        if (e.state === "stun") {
+          ctx.fillStyle = "#9ad1ff";
+          ctx.fillRect(Math.round(e.x - 6 + (e.stateT % 12)), Math.round(e.y - h - 6), 3, 3);
+        }
 
         // Warning before an enemy swings or shoots
         if (e.state === "windup") {
@@ -234,6 +261,7 @@ function createBeatEmUpScene() {
         }
       }
 
+      for (const t of world.thrown) drawItem(t.item, t.x, t.y - t.z);
       for (const s of world.projectiles) {
         ctx.fillStyle = s.color;
         ctx.fillRect(Math.round(s.x - 3), Math.round(s.y - 18), 6, 4);

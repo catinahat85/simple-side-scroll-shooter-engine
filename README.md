@@ -40,6 +40,7 @@ The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
   - Axis-aligned melee hitboxes with per-swing `Set` multi-hit prevention, directional shields, boss aerial guard reads, solid cylinder body-blocking, and flanking AI with sibling separation.
   - Enemies chase the nearest player, telegraph each attack, then strike or shoot. Shooters take turns.
   - Waves that lock the camera and grow with the player count, lives per player, and an eased co-op camera.
+  - Pickups, throwables that stun, bombs, breakable weapons, and enemy drops.
 - **2D Side-Scroll & Shooter Engine (`src/sidescroll.js`)**:
   - Axis-separated 2D tile-grid AABB collision (`#` solid tiles, `-` one-way platforms).
   - Coyote time, jump buffering, variable jump height, drop-through platforms, springs, moving lifts, and pushable falling crates.
@@ -220,6 +221,29 @@ world.updateWaves();
 - Each extra player adds 75% more enemies. Change the share with `foesPerPlayer`. Bosses and enemies with `noScale: true` are never copied.
 - Co-op caps the enemies on screen at 5 plus 2 per player, and the rest wait their turn. Set `maxFoes` to change the cap.
 - Losing all HP costs a life and refills HP. A player with no lives left stays down until you call `world.rejoin(player)`.
+
+### Pickups, throwables and weapons
+
+```js
+const FOOD = { name: "NOODLES", hp: 30, score: 200 };
+const BRICK = { kind: "throw", name: "BRICK" };
+const BOMB = { kind: "throw", bomb: true, name: "BOMB" };
+const BAT = { kind: "weapon", name: "BAT", hits: 5, dmgMult: 1.5 };
+
+world.spawnPickup(BAT, 300, 180);
+world.enemies.push(world.createFighter({ x: 200, hp: 40, drop: FOOD }));
+world.enemies.push(world.createFighter({ x: 230, hp: 40, drop: () => (Math.random() < 0.3 ? BRICK : null) }));
+
+// Every tick
+world.updateItems(engine);
+```
+
+- Players walk over food and power items to collect them. `hp` heals and `power` fills the special meter.
+- Attack grabs the throwable or weapon a player stands on. Attack again throws, on the ground or in the air.
+- A thrown item does 21 damage by default, gets past shields, breaks a boss's guard, and stuns other enemies for 150 ticks. Change them with `dmgMult` and `stun`.
+- A bomb takes 60% of max HP from every enemy nearby, bosses included. Change the share with `blast`.
+- A weapon adds 50% melee damage and breaks after 5 hits. A player who takes a hit drops a held throwable but keeps the weapon.
+- Draw from `world.pickups`, `world.thrown`, `player.holding` and `player.weapon`. Use `onPickup(player, item)` and `onExplode(x, y, item)` for score, sound and effects.
 
 ## Online Multiplayer
 

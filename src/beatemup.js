@@ -9,6 +9,7 @@ const SHOT_GAP = 40;    // ticks between two enemies taking aim
 const SHOT_REST = 150;  // ticks before the same enemy may shoot again
 const CORNER_WAIT = 36; // ticks between two enemies from the same corner
 const QUEUE_GAP = 16;   // ticks between queued enemies once there is room for them
+const ITEM_LIFE = 840;  // ticks before an uncollected item vanishes. Throwables and weapons stay.
 
 export class BeatEmUpWorld {
   constructor(options = {}) {
@@ -24,6 +25,8 @@ export class BeatEmUpWorld {
     this.players = [];
     this.enemies = [];
     this.props = [];
+    this.pickups = []; // on the floor: { item, x, y, z, vz, life }
+    this.thrown = [];  // in flight: { item, x, y, z, vx, vz, owner, life }
     this.projectiles = [];
     this.particles = [];
     this.popups = [];
@@ -43,6 +46,8 @@ export class BeatEmUpWorld {
     this.onWaveStart = options.onWaveStart || (() => {}); // (index)
     this.onWaveClear = options.onWaveClear || (() => {}); // (index, isLast)
     this.onLifeLost = options.onLifeLost || (() => {});   // (player), out of the fight when player.lives is 0
+    this.onPickup = options.onPickup || (() => {});       // (player, item)
+    this.onExplode = options.onExplode || (() => {});     // (x, y, item)
   }
 
   floorY(y, pad = 4) {
@@ -52,6 +57,7 @@ export class BeatEmUpWorld {
   /**
    * Enemy options: dmg, windup (ticks of warning before a swing), and for shooters ranged: true
    * with standoff, shotRange, shotSpeed and shotColor.
+   * drop: an item for spawnPickup(), or a function (enemy) => item or null.
    * Player option: lives (default 1).
    */
   createFighter(opts = {}) {
@@ -72,7 +78,7 @@ export class BeatEmUpWorld {
       speedX: opts.speedX ?? 1.85,
       speedY: opts.speedY ?? 1.15,
       jumpVel: opts.jumpVel ?? 4.3,
-      state: "idle", // idle | walk | dash | jump | jumpkick | windup | attack | special | hurt | down
+      state: "idle", // idle | walk | dash | jump | jumpkick | windup | attack | special | grab | throw | hurt | stun | down
       stateT: 0,
       animT: 0,
       invulnT: 0,
@@ -101,6 +107,10 @@ export class BeatEmUpWorld {
       shotColor: "#ffb703",
       shotAim: false,
       shotRest: 0,
+      drop: null,
+      holding: null,  // throwable in hand
+      weapon: null,
+      weaponHits: 0,  // hits left before the weapon breaks
       enterT: 0,  // ticks to wait before walking in
       laneT: 0,   // ticks to keep to laneY on the way in
       laneY: 0,
@@ -209,6 +219,12 @@ export class BeatEmUpWorld {
       return;
     }
 
+    if (p.state === "grab" || p.state === "throw") {
+      if (--p.stateT <= 0) p.state = "idle";
+      this.clampToCamera(p);
+      return;
+    }
+
     // Trigger Special (requires 33 power)
     if ((joyDown & (BTN.A | BTN.X)) && p.z === 0 && p.power >= 33 &&
         (p.state === "idle" || p.state === "walk" || p.state === "dash" || p.state === "attack")) {
@@ -250,7 +266,9 @@ export class BeatEmUpWorld {
       if (joyCurr & BTN.RIGHT) { p.x += p.speedX; p.dir = 1; }
       if (joyCurr & BTN.UP) p.y -= p.speedY * 0.7;
       if (joyCurr & BTN.DOWN) p.y += p.speedY * 0.7;
-      if (p.state === "jump" && (joyDown & BTN.Y)) {
+      if (p.state === "jump" && (joyDown & BTN.Y) && p.holding) {
+        this._throwHeld(p);
+      } else if (p.state === "jump" && (joyDown & BTN.Y)) {
         p.state = "jumpkick";
         p.atkHitIds.clear();
       }
@@ -297,18 +315,31 @@ export class BeatEmUpWorld {
     }
 
     if (joyDown & BTN.Y) {
-      if (isDash) {
-        p.comboStep = 3;
-        p.x += p.dir * 6;
-      } else if (p.comboResetT > 0) {
-        p.comboStep = (p.comboStep + 1) % 4;
+      if (p.holding) {
+        this._throwHeld(p);
+        p.state = "throw";
+        p.stateT = 10;
+      } else if (this._grab(p)) {
+        p.state = "grab";
+        p.stateT = 8;
       } else {
-        p.comboStep = 0;
+        this._startCombo(p, isDash);
       }
-      this.startAttack(p, p.comboStep);
     }
 
     this.clampToCamera(p);
+  }
+
+  _startCombo(p, isDash) {
+    if (isDash) {
+      p.comboStep = 3;
+      p.x += p.dir * 6;
+    } else if (p.comboResetT > 0) {
+      p.comboStep = (p.comboStep + 1) % 4;
+    } else {
+      p.comboStep = 0;
+    }
+    this.startAttack(p, p.comboStep);
   }
 
   startAttack(p, step) {
@@ -322,7 +353,8 @@ export class BeatEmUpWorld {
     const isFinisher = step === 3 || step === 4;
     const reach = step === 3 ? 34 : 28;
     const hx = p.x + p.dir * (reach * 0.55);
-    const dmg = [10, 11, 14, 21, 15][step] || 10;
+    const mult = p.weapon ? p.weapon.dmgMult ?? 1.5 : 1;
+    const dmg = Math.round(([10, 11, 14, 21, 15][step] || 10) * mult);
 
     for (const e of this.enemies) {
       if (e.hp <= 0 || e.state === "down" || e.invulnT > 0 || p.atkHitIds.has(e.id)) continue;
@@ -330,7 +362,7 @@ export class BeatEmUpWorld {
         p.atkHitIds.add(e.id);
 
         // Directional shield check
-        if (e.shield && (Math.sign(p.x - e.x) || 1) === e.dir) {
+        if (e.shield && e.state !== "stun" && (Math.sign(p.x - e.x) || 1) === e.dir) {
           p.x -= p.dir * 6;
           this.spawnPopup(e.x, e.y - 38, "BLOCKED!", "#9ad1ff");
           continue;
@@ -350,6 +382,10 @@ export class BeatEmUpWorld {
         }
 
         this.damageEnemy(e, dmg, p.dir, isFinisher, engine);
+        if (p.weapon && --p.weaponHits <= 0) {
+          this.spawnPopup(p.x, p.y - 42, `${p.weapon.name || "WEAPON"} BROKE!`, "#adb5bd");
+          p.weapon = null;
+        }
       }
     }
   }
@@ -378,6 +414,10 @@ export class BeatEmUpWorld {
       e.stateT = 35;
       e.vx = knockDir * 2.6;
       e.vz = 3.0;
+      const item = typeof e.drop === "function" ? e.drop(e) : e.drop;
+      e.drop = null;
+      // Kept on screen, so a drop can always be reached
+      if (item) this.spawnPickup(item, Math.max(this.camX + 14, Math.min(this.camX + this.screenW - 14, e.x)), e.y);
       return;
     }
 
@@ -410,6 +450,10 @@ export class BeatEmUpWorld {
       engine.shake(6, 2);
     }
     this.spawnPopup(p.x, p.y - 34, `-${dmg}`, "#ff4d6d");
+    if (p.holding) {
+      this.spawnPickup(p.holding, p.x - knockDir * 10, p.y, 2.2);
+      p.holding = null;
+    }
 
     const lostLife = p.hp <= 0;
     if (lostLife || knockdown) {
@@ -433,6 +477,9 @@ export class BeatEmUpWorld {
         p.hp = p.maxHp;
         p.power = Math.max(p.power, 33);
         p.invulnT = 100;
+      } else {
+        p.weapon = null;
+        p.weaponHits = 0;
       }
       this.onLifeLost(p);
     }
@@ -522,6 +569,119 @@ export class BeatEmUpWorld {
       y, dir: -side, flankSide: side, enterT, laneT: 300, laneY: y,
       ...opts,
     }));
+  }
+
+  /**
+   * Put an item on the floor. popVz is how hard it pops up. An item is a plain object:
+   * - { name, hp, power }                 collected by walking over it
+   * - { kind: "throw", name, dmgMult, stun }  grabbed and thrown with attack, stuns whoever it hits
+   * - { kind: "throw", bomb: true, blast }    takes a share of max HP from everyone nearby
+   * - { kind: "weapon", name, hits, dmgMult } grabbed with attack, breaks after that many hits
+   * Add any fields your game needs, such as a score or a sprite.
+   */
+  spawnPickup(item, x, y, popVz = 2.6) {
+    const stays = item.kind === "throw" || item.kind === "weapon";
+    const pk = { item, x, y: this.floorY(y, 2), z: 4, vz: popVz, life: item.life ?? (stays ? Infinity : ITEM_LIFE) };
+    this.pickups.push(pk);
+    return pk;
+  }
+
+  /** Move items on the floor and in the air, and collect what players walk over. Call once per tick. */
+  updateItems(engine) {
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const pk = this.pickups[i];
+      if (pk.z > 0 || pk.vz !== 0) {
+        pk.z += pk.vz;
+        pk.vz -= 0.24;
+        if (pk.z <= 0) pk.z = pk.vz = 0;
+      }
+      if (--pk.life <= 0) { this.pickups.splice(i, 1); continue; }
+      if (pk.item.kind === "throw" || pk.item.kind === "weapon") continue; // needs the attack button
+
+      const p = this.players.find((q) =>
+        q.hp > 0 && Math.abs(pk.x - q.x) < 16 && Math.abs(pk.y - q.y) < 14 && q.z < 16);
+      if (!p) continue;
+      this.pickups.splice(i, 1);
+      const heal = Math.min(p.maxHp - p.hp, pk.item.hp || 0);
+      p.hp += heal;
+      p.power = Math.min(p.maxPower, p.power + (pk.item.power || 0));
+      const text = heal > 0 ? `+${heal} HP` : pk.item.name;
+      if (text) this.spawnPopup(pk.x, pk.y - 18, text, "#ffe66d");
+      this.onPickup(p, pk.item);
+    }
+
+    for (let i = this.thrown.length - 1; i >= 0; i--) {
+      const t = this.thrown[i];
+      t.x += t.vx;
+      t.z += t.vz;
+      t.vz -= 0.16;
+      t.life--;
+      const [rx, ry, rz] = t.item.bomb ? [18, 14, 30] : [14, 12, 40];
+      const e = this.enemies.find((o) =>
+        o.hp > 0 && (t.item.bomb || o.state !== "down") &&
+        Math.abs(o.x - t.x) < rx && Math.abs(o.y - t.y) < ry && Math.abs(t.z - o.z) < rz);
+      if (!e && t.z > 0 && t.life > 0) continue;
+      this.thrown.splice(i, 1);
+      if (t.item.bomb) this._explode(t, engine);
+      else if (e) this._hitWithItem(e, t, engine);
+    }
+  }
+
+  /** Pick up the throwable or weapon the player is standing on. */
+  _grab(p) {
+    const i = this.pickups.findIndex((pk) =>
+      (pk.item.kind === "throw" || pk.item.kind === "weapon") &&
+      pk.z <= 0 && Math.abs(pk.x - p.x) < 15 && Math.abs(pk.y - p.y) < 12);
+    if (i < 0) return false;
+    const [{ item }] = this.pickups.splice(i, 1);
+    if (item.kind === "weapon") {
+      p.weapon = item;
+      p.weaponHits = item.hits ?? 5;
+    } else {
+      p.holding = item;
+    }
+    if (item.name) this.spawnPopup(p.x, p.y - 44, `GOT ${item.name}!`, "#ffd60a");
+    this.onPickup(p, item);
+    return true;
+  }
+
+  _throwHeld(p) {
+    const item = p.holding;
+    p.holding = null;
+    this.thrown.push({
+      item, owner: p, x: p.x + p.dir * 8, y: p.y, z: p.z > 0 ? p.z + 14 : 22,
+      vx: p.dir * (item.bomb ? 2.6 : 4.2), vz: item.bomb ? 1.6 : p.z > 0 ? 0.9 : 1.2, life: 90,
+    });
+  }
+
+  /** A thrown item gets past shields. It stuns enemies and breaks a boss's guard. */
+  _hitWithItem(e, t, engine) {
+    const mult = t.item.dmgMult ?? 1.5;
+    let dmg = Math.round(14 * mult);
+    if (e.isBoss) {
+      e.guard = false;
+      dmg = Math.max(dmg, Math.ceil(e.maxHp * 0.03 * mult));
+    }
+    this.damageEnemy(e, dmg, Math.sign(t.vx), false, engine);
+    if (e.isBoss || e.hp <= 0) return;
+    e.state = "stun";
+    e.stateT = t.item.stun ?? 150;
+    e.vx = 0;
+    e.invulnT = 0;
+  }
+
+  _explode(t, engine) {
+    if (engine) {
+      engine.hitstop(10);
+      engine.shake(22, 4);
+    }
+    this.spawnPopup(t.x, t.y - 56, t.item.boom || "BOOM!", "#ffb703");
+    this.onExplode(t.x, t.y, t.item);
+    for (const e of this.enemies) {
+      if (e.hp <= 0 || Math.abs(e.x - t.x) > 60 || Math.abs(e.y - t.y) > 34) continue;
+      e.guard = false;
+      this.damageEnemy(e, Math.ceil(e.maxHp * (t.item.blast ?? 0.6)), e.x >= t.x ? 1 : -1, true, engine);
+    }
   }
 
   /** Closest player still standing, or null. Depth counts double because lanes are narrow. */
@@ -629,6 +789,11 @@ export class BeatEmUpWorld {
           if (e.hp <= 0) { this.enemies.splice(i, 1); continue; }
           e.state = "idle";
         }
+        continue;
+      }
+
+      if (e.state === "stun") {
+        if (--e.stateT <= 0) { e.state = "idle"; e.aiT = 20; }
         continue;
       }
 
