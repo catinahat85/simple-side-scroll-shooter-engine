@@ -105,7 +105,7 @@ Version 0.1.0 is an early release, and the API may change.
 - Weapons keep firing at zero ammo.
 - Beat-'em-up special power does not refill on its own. Set `player.power` in your game code.
 - Online multiplayer defaults to a public MQTT broker with 6-digit room codes. Pass your own `mqttUrl` in production.
-- There are no TypeScript types or automated tests yet.
+- There are no TypeScript types yet.
 
 ## Run the Demo
 
@@ -176,6 +176,44 @@ canvas {
   width: min(100vw, 100dvh * 16 / 9); height: min(100dvh, 100vw * 9 / 16);
 }
 ```
+
+## Online Multiplayer
+
+Load MQTT.js and PeerJS first, or pass them as `mqtt` and `Peer`.
+
+```js
+import { NetMultiplayer } from "s-squared-engine";
+
+const net = new NetMultiplayer({
+  onStatus: (text) => showStatus(text),
+  onStateChange: (state) => drawLobby(state.slots, state.started),
+  // Guest only
+  onRemoteStream: (stream) => { video.srcObject = stream; video.play(); },
+  onFallbackFrame: (jpg) => { image.src = jpg; },
+  onVideoActive: (live) => { video.hidden = !live; image.hidden = live; },
+  onDisconnect: (reason) => showMenu(reason), // "timeout", "full", "kicked", "closed" or "lost"
+});
+
+// Host
+const code = net.hostRoom(engine.displayCanvas, audio.streamDest);
+net.startSession();
+// Host, every tick, before input.poll()
+net.pumpInputs();
+for (let i = 1; i < 4; i++) input.setExternalMask(i, net.remoteMasks[i]);
+
+// Guest
+net.joinRoom(code);
+// Guest, every tick, after input.poll()
+net.sendInput(input.curr[0]);
+```
+
+- The host must call `pumpInputs()` every tick, or guest buttons never reach `remoteMasks`.
+- `kick(slot)` removes a guest. `returnToLobby()` ends the session and keeps the room open.
+- A guest whose connection drops gets the same seat back on return.
+
+## Tests
+
+Run `npm test` with Node 20 or newer. There is nothing to install.
 
 ## License
 
