@@ -179,7 +179,7 @@ function createBeatEmUpScene() {
   const player = world.createFighter({ x: 64, y: 174 });
   world.players.push(player);
   world.enemies.push(world.createFighter({ x: 180, y: 162, hp: 50, flankSide: 1 }));
-  world.enemies.push(world.createFighter({ x: 210, y: 192, hp: 50, flankSide: -1 }));
+  world.enemies.push(world.createFighter({ x: 210, y: 192, hp: 50, flankSide: -1, ranged: true }));
   world.enemies.push(world.createFighter({ x: 230, y: 174, hp: 90, isBoss: true, guard: true }));
 
   return {
@@ -187,6 +187,8 @@ function createBeatEmUpScene() {
       input.poll();
       world.updatePlayer(player, input.curr[0], input.down[0], eng);
       world.updateEnemies(eng);
+      world.updateProjectiles(eng);
+      if (player.hp <= 0 && player.floorT > 90) eng.setScene(createBeatEmUpScene());
       world.updateCamera();
       for (let i = world.popups.length - 1; i >= 0; i--) {
         world.popups[i].y -= 0.4;
@@ -214,11 +216,23 @@ function createBeatEmUpScene() {
         const w = e.state === "down" ? 24 : (e.isBoss ? 18 : 14);
         ctx.fillRect(Math.round(e.x - w / 2), Math.round(e.y - e.z - h), w, h);
 
+        // Warning before an enemy swings or shoots
+        if (e.state === "windup") {
+          ctx.fillStyle = "#ffee32";
+          ctx.fillRect(Math.round(e.x - 1), Math.round(e.y - e.z - h - 9), 2, 5);
+          ctx.fillRect(Math.round(e.x - 1), Math.round(e.y - e.z - h - 3), 2, 1);
+        }
+
         // Melee hitbox indicator
-        if (isP && (e.state === "attack" || e.state === "jumpkick")) {
+        if (!e.shotAim && (e.state === "attack" || e.state === "jumpkick")) {
           ctx.fillStyle = "#fde047";
           ctx.fillRect(Math.round(e.x + e.dir * 8), Math.round(e.y - e.z - 22), e.dir * 16, 6);
         }
+      }
+
+      for (const s of world.projectiles) {
+        ctx.fillStyle = s.color;
+        ctx.fillRect(Math.round(s.x - 3), Math.round(s.y - 18), 6, 4);
       }
 
       ctx.font = "8px monospace";
@@ -230,7 +244,7 @@ function createBeatEmUpScene() {
 
       ctx.fillStyle = "#f8fafc";
       ctx.font = "8px monospace";
-      ctx.fillText(`MODE: 2.5D BRAWLER | PWR: ${player.power} | FOES: ${world.enemies.length}`, 6, 12);
+      ctx.fillText(`MODE: 2.5D BRAWLER | HP: ${player.hp} | PWR: ${player.power} | FOES: ${world.enemies.length}`, 6, 12);
     },
   };
 }

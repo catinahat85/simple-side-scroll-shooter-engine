@@ -89,6 +89,20 @@ test("connected gamepads fill player slots in order", () => {
   assert.deepEqual([...input.curr], [BTN.B, BTN.Y, 0, 0]);
 });
 
+test("a remote slot ignores local keys and pads", () => {
+  const input = new InputManager();
+  const pad = (b) => ({ connected: true, axes: [0, 0], buttons: [{ pressed: b }] });
+  nav.pads = [pad(false), pad(true)];
+  window.fire("keydown", key("KeyU"));
+  input.setRemote(1);
+  input.setExternalMask(1, BTN.LEFT);
+  input.poll();
+  assert.equal(input.curr[1], BTN.LEFT);
+  input.setRemote(1, false);
+  input.poll();
+  assert.equal(input.curr[1], BTN.B | BTN.Y);
+});
+
 test("a song step that throws is skipped", (t) => {
   t.mock.timers.enable({ apis: ["setInterval"] });
   const warn = t.mock.method(console, "warn", () => {});

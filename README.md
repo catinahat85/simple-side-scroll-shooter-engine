@@ -38,6 +38,7 @@ The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
   - Ground-plane `(x, y)` depth belt with vertical elevation `(z)` gravity and multi-bounce knockdowns.
   - 4-hit buffered ground combos, double-tap dashing, airborne jump kicks, and AoE specials.
   - Axis-aligned melee hitboxes with per-swing `Set` multi-hit prevention, directional shields, boss aerial guard reads, solid cylinder body-blocking, and flanking AI with sibling separation.
+  - Enemies chase the nearest player, telegraph each attack, then strike or shoot. Shooters take turns.
 - **2D Side-Scroll & Shooter Engine (`src/sidescroll.js`)**:
   - Axis-separated 2D tile-grid AABB collision (`#` solid tiles, `-` one-way platforms).
   - Coyote time, jump buffering, variable jump height, drop-through platforms, springs, moving lifts, and pushable falling crates.
@@ -100,7 +101,6 @@ The engine handles physics, input, and combat. Your scene draws everything.
 
 Version 0.1.0 is an early release, and the API may change.
 
-- Built-in beat-'em-up enemies chase player 1 but do not attack, and they ignore other players.
 - `updateShots` does not check enemy shots against players.
 - Weapons keep firing at zero ammo.
 - Beat-'em-up special power does not refill on its own. Set `player.power` in your game code.
@@ -177,6 +177,26 @@ canvas {
 }
 ```
 
+## Beat-'Em-Up Enemies
+
+```js
+const world = new BeatEmUpWorld({ stageWidth: 800 });
+const player = world.createFighter({ x: 64 });
+world.players.push(player);
+world.enemies.push(world.createFighter({ x: 180, hp: 50, dmg: 8 }));
+world.enemies.push(world.createFighter({ x: 220, hp: 40, ranged: true }));
+
+// Every tick
+world.updatePlayer(player, input.curr[0], input.down[0], engine);
+world.updateEnemies(engine);
+world.updateProjectiles(engine); // needed when any enemy is ranged
+```
+
+- An enemy's `state` is `"windup"` before a swing or shot, so draw a warning then. `windup` sets its length in ticks.
+- Players dodge by jumping, changing lanes, or hitting the enemy first. A boss strike knocks players down.
+- Call `world.damagePlayer(player, dmg, knockDir, knockdown, engine)` for your own hazards.
+- A player at 0 HP stays down. Set `player.hp` to bring them back.
+
 ## Online Multiplayer
 
 Load MQTT.js and PeerJS first, or pass them as `mqtt` and `Peer`.
@@ -197,6 +217,7 @@ const net = new NetMultiplayer({
 // Host
 const code = net.hostRoom(engine.displayCanvas, audio.streamDest);
 net.startSession();
+for (let i = 1; i < 4; i++) input.setRemote(i); // ignore local keys and pads for guests
 // Host, every tick, before input.poll()
 net.pumpInputs();
 for (let i = 1; i < 4; i++) input.setExternalMask(i, net.remoteMasks[i]);
@@ -208,6 +229,7 @@ net.sendInput(input.curr[0]);
 ```
 
 - The host must call `pumpInputs()` every tick, or guest buttons never reach `remoteMasks`.
+- `setRemote(i, false)` gives a slot back to local players after the session.
 - `kick(slot)` removes a guest. `returnToLobby()` ends the session and keeps the room open.
 - A guest whose connection drops gets the same seat back on return.
 
