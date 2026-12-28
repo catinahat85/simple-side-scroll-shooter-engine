@@ -5,8 +5,10 @@
  * and a lookahead 16th-note step sequencer.
  */
 
-const SILENT_WAV =
-  "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+// 0.25 seconds of 8-bit silence. iOS needs actual samples to keep the media channel open.
+export const SILENT_WAV =
+  "data:audio/wav;base64,UklGRvQHAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YdAHAACA" +
+  "gICA".repeat(666) + "gA==";
 
 export function mtof(midi) {
   return 440 * Math.pow(2, (midi - 69) / 12);
@@ -260,6 +262,7 @@ export class AudioEngine {
   /**
    * Lookahead 16th-note step sequencer decoupled from the 60Hz render loop.
    * song = { bpm: 128, steps: 32, onStep(step, audio, stepSec) }
+   * A step that throws is skipped and the song carries on.
    */
   playSong(song) {
     this.stopSong();
@@ -269,6 +272,7 @@ export class AudioEngine {
     this._bgmStep = 0;
     this._bgmNext = this.ac ? this.ac.currentTime + 0.05 : 0;
 
+    let warned = false;
     const stepSec = 60 / (song.bpm || 120) / 4;
     this._bgmTimer = setInterval(() => {
       if (!this.ac || this.ac.state !== "running" || !this._currentSong) return;
@@ -279,12 +283,16 @@ export class AudioEngine {
         this._schedOff = Math.max(0, this._bgmNext - now);
         this._musicMix = this.musicVolume;
         try {
-          this._currentSong.onStep(this._bgmStep, this, stepSec);
+          song.onStep(this._bgmStep, this, stepSec);
+        } catch (err) {
+          if (!warned) console.warn("S-Squared: song step failed", err);
+          warned = true;
         } finally {
           this._schedOff = 0;
           this._musicMix = 1;
         }
-        this._bgmStep = (this._bgmStep + 1) % (this._currentSong.steps || 32);
+        if (this._currentSong !== song) return; // the step stopped or changed the song
+        this._bgmStep = (this._bgmStep + 1) % (song.steps || 32);
         this._bgmNext += stepSec;
       }
     }, 25);

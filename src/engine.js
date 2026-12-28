@@ -107,6 +107,15 @@ export class Engine {
   _render() {
     const ctx = this.ctx;
     ctx.save();
+    try {
+      this._renderScene(ctx);
+    } finally {
+      ctx.restore(); // a scene that throws must not leave its transform behind
+    }
+    this._present();
+  }
+
+  _renderScene(ctx) {
     ctx.clearRect(0, 0, this.width, this.height);
 
     if (this.shakeFrames > 0) {
@@ -125,9 +134,9 @@ export class Engine {
       ctx.fillRect(0, 0, this.width, this.height);
       ctx.globalAlpha = 1;
     }
+  }
 
-    ctx.restore();
-
+  _present() {
     // Blit virtual buffer onto display canvas with crisp nearest-neighbor scaling
     const dw = this.displayCanvas.width;
     const dh = this.displayCanvas.height;
@@ -153,14 +162,15 @@ export class Engine {
     if (!this.lastTime) this.lastTime = ts;
     const dt = Math.min(0.1, (ts - this.lastTime) / 1000);
     this.lastTime = ts;
+    // Booked first, so an error in one frame can't end the loop.
+    this._rafId = requestAnimationFrame(this._boundLoop);
 
     this.accum += dt;
-    while (this.accum >= this.step) {
-      this._tick();
+    while (this.running && this.accum >= this.step) {
       this.accum -= this.step;
+      this._tick();
     }
 
     this._render();
-    this._rafId = requestAnimationFrame(this._boundLoop);
   }
 }

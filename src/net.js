@@ -3,7 +3,10 @@
  * Host-authoritative architecture:
  * - Guests send 16-bit input bitmasks over MQTT signaling.
  * - Host streams canvas video + Web Audio stream over WebRTC (PeerJS),
- *   with an automatic JPEG-over-MQTT fallback when NAT blocks WebRTC.
+ *   with an automatic JPEG-over-MQTT fallback until video frames arrive, and again if they stop.
+ *
+ * Host: call pumpInputs() once per tick, then read remoteMasks.
+ * Guest: call sendInput(mask) once per tick.
  *
  * Requires optional global/injected `mqtt` (MQTT.js) and `Peer` (PeerJS) libraries
  * if using online multiplayer.
@@ -15,6 +18,13 @@ const DEFAULT_ICE_SERVERS = [
   { urls: "stun:stun.cloudflare.com:3478" },
 ];
 
+const INPUT_QUEUE_MAX = 8;
+const INPUT_SILENT_MS = 1500;    // host: let go of a guest's buttons after this long without news
+const INPUT_REPEAT_MS = 250;     // guest: repeat an unchanged mask this often
+const HELLO_MS = 1000;
+const VIDEO_CHECK_MS = 400;
+const VIDEO_STALL_MS = 2500;
+
 export class NetMultiplayer {
   constructor(options = {}) {
     this.mqttUrl = options.mqttUrl || "wss://broker.emqx.io:8084/mqtt";
@@ -23,6 +33,8 @@ export class NetMultiplayer {
     this.codeLength = options.codeLength || 6;
     this.iceServers = options.iceServers || DEFAULT_ICE_SERVERS;
     this.mqttLib = options.mqtt || (typeof mqtt !== "undefined" ? mqtt : null);
+    this.joinTimeoutMs = options.joinTimeoutMs ?? 12000;
+    this.hostLostMs = options.hostLostMs ?? 20000;
     this.PeerLib = options.Peer || (typeof Peer !== "undefined" ? Peer : null);
 
     this.role = null; // null | "host" | "guest"
@@ -43,12 +55,27 @@ export class NetMultiplayer {
     this._frameCanvas = null;
     this._frameCtx = null;
     this._lastSentMask = -1;
+    this._lastSentAt = 0;
+    this._inputQueues = Array.from({ length: this.maxPlayers }, () => []);
+    this._lastInputAt = new Array(this.maxPlayers).fill(0);
+    this._seatCids = [];       // who last sat in each slot, so a dropped guest gets that seat back
+    this._helloTimer = null;
+    this._joinTimer = null;
+    this._lostTimer = null;
+    this._videoTimer = null;
+    this._videoActive = false;
+    this._releaseInput = () => this.sendInput(0);
+    this._onVisibility = () => { if (document.hidden) this.sendInput(0); };
 
     // Event callbacks
     this.onStateChange = options.onStateChange || (() => {});
     this.onStatus = options.onStatus || (() => {});
     this.onRemoteStream = options.onRemoteStream || (() => {});
     this.onFallbackFrame = options.onFallbackFrame || (() => {});
+    /** Guest: true once live video frames arrive, false when they stop and fallback frames resume. */
+    this.onVideoActive = options.onVideoActive || (() => {});
+    /** Guest: the room is gone. reason is "timeout", "full", "kicked", "closed", or "lost". */
+    this.onDisconnect = options.onDisconnect || (() => {});
   }
 
   _rand(max) {
@@ -105,27 +132,35 @@ export class NetMultiplayer {
           debug: 0,
           config: { iceServers: this.iceServers },
         });
-        this._peer.on("open", (id) => { this._peerId = id; });
+        this._peer.on("open", (id) => {
+          this._peerId = id;
+          if (this.started) for (const g of this._guests) if (!g.call) this._streamToGuest(g);
+        });
         this._peer.on("error", () => {});
       } catch (_) {}
     }
 
-    this._mq = this.mqttLib.connect(this.mqttUrl, {
+    const mq = this._mq = this.mqttLib.connect(this.mqttUrl, {
       clientId: `ssq_h_${this._cid}`,
       connectTimeout: 8000,
       keepalive: 30,
       clean: true,
+      // The broker sends this if the host drops off without leaving.
+      will: { topic: `${this.topicBase}${this.code}/state`, payload: JSON.stringify({ t: "lost" }), qos: 0, retain: false },
     });
 
-    this._mq.on("connect", () => {
-      this._mq.subscribe(`${this.topicBase}${this.code}/c2h`, () => {
+    mq.on("connect", () => {
+      if (this._mq !== mq) return;
+      mq.subscribe(`${this.topicBase}${this.code}/c2h`, () => {
+        if (this._mq !== mq) return;
         this.connected = true;
         this.onStatus(`ROOM LIVE: ${this.code}`);
         this._broadcastState();
       });
     });
 
-    this._mq.on("message", (_topic, payload) => {
+    mq.on("message", (_topic, payload) => {
+      if (this._mq !== mq) return;
       let msg;
       try { msg = JSON.parse(payload.toString()); } catch (_) { return; }
       if (!msg || !msg.cid) return;
@@ -133,28 +168,36 @@ export class NetMultiplayer {
       if (msg.t === "hello") {
         let g = this._guests.find((x) => x.cid === msg.cid);
         if (!g) {
-          const free = this.slots.find((s) => !s.occupied);
+          const open = this.slots.filter((s) => !s.occupied);
+          const free = open.find((s) => this._seatCids[s.slot] === msg.cid)
+            || open.find((s) => !this._seatCids[s.slot])
+            || open[0];
           if (!free) {
             this._pub(`g/${msg.cid}`, { t: "full" });
             return;
           }
+          this._seatCids[free.slot] = msg.cid;
           free.occupied = true;
           free.ready = false;
           free.label = `P${free.slot + 1} GUEST`;
           g = { slot: free.slot, cid: msg.cid, peerId: msg.peerId || "", call: null, rtcOk: false };
           this._guests.push(g);
-        } else if (msg.peerId) {
+          if (this.started) this._streamToGuest(g);
+        } else if (msg.peerId && msg.peerId !== g.peerId) {
           g.peerId = msg.peerId;
+          if (this.started) this._streamToGuest(g);
         }
         this._pub(`g/${msg.cid}`, { t: "welcome", slot: g.slot });
-        if (this.started) this._streamToGuest(g);
         this._broadcastState();
       } else if (msg.t === "in") {
         const g = this._guests.find((x) => x.cid === msg.cid);
-        if (g) this.remoteMasks[g.slot] = msg.m & 0xffff;
+        if (g) this._queueInput(g.slot, msg.m & 0xffff);
       } else if (msg.t === "rtc_ok") {
         const g = this._guests.find((x) => x.cid === msg.cid);
         if (g) g.rtcOk = true;
+      } else if (msg.t === "rtc_lost") {
+        const g = this._guests.find((x) => x.cid === msg.cid);
+        if (g) g.rtcOk = false;
       } else if (msg.t === "bye") {
         this._removeGuest(msg.cid);
       }
@@ -177,60 +220,91 @@ export class NetMultiplayer {
 
     if (this.PeerLib) {
       try {
-        this._peer = new this.PeerLib(undefined, {
+        const peer = this._peer = new this.PeerLib(undefined, {
           debug: 0,
           config: { iceServers: this.iceServers },
         });
-        this._peer.on("open", (id) => {
+        peer.on("open", (id) => {
+          if (this._peer !== peer) return;
           this._peerId = id;
-          this._pub("c2h", { t: "hello", cid: this._cid, peerId: id });
+          this._sendHello();
         });
-        this._peer.on("call", (call) => {
+        peer.on("call", (call) => {
+          if (this._peer !== peer) return;
           call.answer();
           call.on("stream", (remoteStream) => {
-            this._pub("c2h", { t: "rtc_ok", cid: this._cid });
+            if (this._peer !== peer) return;
+            this._watchVideo(call);
             this.onRemoteStream(remoteStream);
           });
         });
+        peer.on("error", () => {});
       } catch (_) {}
     }
 
-    this._mq = this.mqttLib.connect(this.mqttUrl, {
+    if (typeof window !== "undefined") {
+      window.addEventListener("blur", this._releaseInput);
+      document.addEventListener("visibilitychange", this._onVisibility);
+    }
+    this._joinTimer = setTimeout(() => this._disconnect("timeout", `NO HOST FOUND FOR ${this.code}`), this.joinTimeoutMs);
+
+    const mq = this._mq = this.mqttLib.connect(this.mqttUrl, {
       clientId: `ssq_g_${this._cid}`,
       connectTimeout: 8000,
       keepalive: 30,
       clean: true,
+      will: { topic: `${this.topicBase}${this.code}/c2h`, payload: JSON.stringify({ t: "bye", cid: this._cid }), qos: 0, retain: false },
     });
 
-    this._mq.on("connect", () => {
-      this._mq.subscribe([
+    mq.on("connect", () => {
+      if (this._mq !== mq) return;
+      mq.subscribe([
         `${this.topicBase}${this.code}/state`,
         `${this.topicBase}${this.code}/frame`,
         `${this.topicBase}${this.code}/g/${this._cid}`,
       ], () => {
-        this._pub("c2h", { t: "hello", cid: this._cid, peerId: this._peerId });
-        this.onStatus(`JOINING ${this.code}...`);
+        if (this._mq !== mq) return;
+        if (this.connected) {
+          this._hostLost(); // back after a dropped connection, until the host answers
+        } else {
+          this.onStatus(`JOINING ${this.code}...`);
+          clearInterval(this._helloTimer);
+          this._helloTimer = setInterval(() => this._sendHello(), HELLO_MS);
+        }
+        this._sendHello();
       });
     });
 
-    this._mq.on("message", (topic, payload) => {
+    mq.on("message", (topic, payload) => {
+      if (this._mq !== mq) return;
       if (topic.endsWith("/frame")) {
-        this.onFallbackFrame(payload.toString());
+        if (this.started && !this._videoActive) this.onFallbackFrame(payload.toString());
         return;
       }
       let msg;
       try { msg = JSON.parse(payload.toString()); } catch (_) { return; }
+      if (!msg) return;
       if (msg.t === "welcome") {
+        this._stopJoining();
+        this._hostFound();
         this.slotIndex = msg.slot;
         this.connected = true;
         this.onStatus(`JOINED AS P${msg.slot + 1}`);
       } else if (msg.t === "state") {
+        if (!this.connected) return;
+        this._hostFound();
         this.slots = msg.slots || [];
         this.started = !!msg.started;
+        if (!this.started) this._stopVideo();
         this.onStateChange(msg);
+      } else if (msg.t === "lost") {
+        if (this.connected) this._hostLost();
       } else if (msg.t === "full") {
-        this.onStatus("ROOM FULL");
-        this.leave();
+        this._disconnect("full", "ROOM FULL");
+      } else if (msg.t === "kicked") {
+        this._disconnect("kicked", "KICKED BY HOST");
+      } else if (msg.t === "closed") {
+        this._disconnect("closed", "THE HOST CLOSED THE ROOM");
       }
     });
   }
@@ -244,12 +318,140 @@ export class NetMultiplayer {
     this._broadcastState();
   }
 
-  /** Guest: send current 16-bit input bitmask to the host whenever it changes. */
+  /** Host: end the session but keep the room, so everyone can ready up again. */
+  returnToLobby() {
+    if (this.role !== "host" || !this.started) return;
+    this.started = false;
+    clearInterval(this._frameTimer);
+    this._frameTimer = null;
+    for (const g of this._guests) {
+      try { if (g.call) g.call.close(); } catch (_) {}
+      g.call = null;
+      g.rtcOk = false;
+    }
+    for (const s of this.slots) {
+      s.ready = false;
+      this._clearInput(s.slot);
+    }
+    this._broadcastState();
+  }
+
+  /** Host: remove the guest in a slot (1 to maxPlayers-1). */
+  kick(slot) {
+    if (this.role !== "host") return;
+    const g = this._guests.find((x) => x.slot === slot);
+    if (!g) return;
+    this._pub(`g/${g.cid}`, { t: "kicked" });
+    this._seatCids[slot] = "";
+    this._removeGuest(g.cid);
+  }
+
+  /**
+   * Host: call once per tick before reading remoteMasks. Plays back one button change per guest
+   * per tick, so a quick tap is never lost, and lets go for a guest who has gone quiet.
+   */
+  pumpInputs() {
+    const now = Date.now();
+    for (let i = 1; i < this.maxPlayers; i++) {
+      if (this._inputQueues[i].length) this.remoteMasks[i] = this._inputQueues[i].shift();
+      else if (this.remoteMasks[i] && now - this._lastInputAt[i] > INPUT_SILENT_MS) this.remoteMasks[i] = 0;
+    }
+  }
+
+  _queueInput(slot, mask) {
+    const q = this._inputQueues[slot];
+    this._lastInputAt[slot] = Date.now();
+    if (mask !== (q.length ? q[q.length - 1] : this.remoteMasks[slot])) q.push(mask);
+    if (q.length > INPUT_QUEUE_MAX) q.shift();
+  }
+
+  _clearInput(slot) {
+    this._inputQueues[slot] = [];
+    this.remoteMasks[slot] = 0;
+  }
+
+  _sendHello() {
+    this._pub("c2h", { t: "hello", cid: this._cid, peerId: this._peerId });
+  }
+
+  _stopJoining() {
+    clearInterval(this._helloTimer);
+    clearTimeout(this._joinTimer);
+    this._helloTimer = this._joinTimer = null;
+  }
+
+  /** Guest: the host or this guest dropped off. Give the room time to come back. */
+  _hostLost() {
+    if (this._lostTimer) return;
+    this.onStatus("LOST THE HOST, WAITING...");
+    this._lostTimer = setTimeout(() => this._disconnect("lost", "LOST CONNECTION TO THE HOST"), this.hostLostMs);
+  }
+
+  _hostFound() {
+    if (!this._lostTimer) return;
+    clearTimeout(this._lostTimer);
+    this._lostTimer = null;
+    this.onStatus("CONNECTED");
+  }
+
+  _disconnect(reason, status) {
+    this.leave();
+    this.onStatus(status);
+    this.onDisconnect(reason);
+  }
+
+  /**
+   * Guest: a stream is announced before any picture comes through, and some networks never let one
+   * through. The host keeps sending fallback frames until decoded frames are counted here.
+   */
+  _watchVideo(call) {
+    this._stopVideo();
+    let seen = 0;
+    let at = 0;
+    const timer = this._videoTimer = setInterval(async () => {
+      let frames = 0;
+      try {
+        const stats = await call.peerConnection.getStats();
+        stats.forEach((s) => {
+          if (s.type === "inbound-rtp" && s.kind === "video") frames += s.framesDecoded || 0;
+        });
+      } catch (_) {}
+      if (this._videoTimer !== timer) return;
+      if (frames > seen) {
+        seen = frames;
+        at = Date.now();
+        if (!this._videoActive) this._setVideoActive(true);
+      } else if (this._videoActive && Date.now() - at > VIDEO_STALL_MS) {
+        this._setVideoActive(false);
+      }
+    }, VIDEO_CHECK_MS);
+  }
+
+  _setVideoActive(on) {
+    this._videoActive = on;
+    this._pub("c2h", { t: on ? "rtc_ok" : "rtc_lost", cid: this._cid });
+    this.onVideoActive(on);
+  }
+
+  _stopVideo() {
+    clearInterval(this._videoTimer);
+    this._videoTimer = null;
+    if (!this._videoActive) return;
+    this._videoActive = false;
+    this.onVideoActive(false);
+  }
+
+  /**
+   * Guest: send the current 16-bit input bitmask to the host. Call once per tick. Changes go out
+   * at once, and an unchanged mask is repeated a few times a second so the host knows it is held.
+   */
   sendInput(mask) {
     if (this.role !== "guest" || !this.connected) return;
     const m = mask & 0xffff;
-    if (m === this._lastSentMask) return;
+    const now = Date.now();
+    if (m === this._lastSentMask && now - this._lastSentAt < INPUT_REPEAT_MS) return;
     this._lastSentMask = m;
+    this._lastSentAt = now;
     this._pub("c2h", { t: "in", cid: this._cid, m });
   }
 
@@ -271,6 +473,7 @@ export class NetMultiplayer {
     if (!ms) return;
     try {
       if (g.call) g.call.close();
+      g.rtcOk = false;
       g.call = this._peer.call(g.peerId, ms);
     } catch (_) {}
   }
@@ -299,7 +502,7 @@ export class NetMultiplayer {
     if (idx < 0) return;
     const g = this._guests[idx];
     try { if (g.call) g.call.close(); } catch (_) {}
-    this.remoteMasks[g.slot] = 0;
+    this._clearInput(g.slot);
     if (this.slots[g.slot]) {
       this.slots[g.slot].occupied = false;
       this.slots[g.slot].ready = false;
@@ -319,6 +522,15 @@ export class NetMultiplayer {
     if (this.role === "guest" && this.connected) {
       this._pub("c2h", { t: "bye", cid: this._cid });
     }
+    if (this.role === "host") this._pub("state", { t: "closed" });
+    if (typeof window !== "undefined") {
+      window.removeEventListener("blur", this._releaseInput);
+      document.removeEventListener("visibilitychange", this._onVisibility);
+    }
+    this._stopJoining();
+    clearTimeout(this._lostTimer);
+    this._lostTimer = null;
+    this._stopVideo();
     if (this._frameTimer) {
       clearInterval(this._frameTimer);
       this._frameTimer = null;
@@ -336,10 +548,12 @@ export class NetMultiplayer {
       this._peer = null;
     }
     if (this._mq) {
-      try { this._mq.end(true); } catch (_) {}
+      try { this._mq.end(false); } catch (_) {}
       this._mq = null;
     }
-    this.remoteMasks.fill(0);
+    for (let i = 0; i < this.maxPlayers; i++) this._clearInput(i);
+    this._seatCids = [];
+    this._peerId = "";
     this.role = null;
     this.code = "";
     this.connected = false;

@@ -43,6 +43,12 @@ const DEFAULT_P2_KEYS = {
   KeyP: BTN.A,
 };
 
+/** True when a key press belongs to a form field on the page, not to the game. */
+function isTyping(e) {
+  const el = e.target;
+  return !!el && (el.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName));
+}
+
 export class InputManager {
   constructor(options = {}) {
     this.maxPlayers = options.maxPlayers || 4;
@@ -61,6 +67,7 @@ export class InputManager {
     this._deviceListeners = new Set();
 
     this._onKeyDown = (e) => {
+      if (isTyping(e)) return;
       if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) {
         e.preventDefault();
       }
@@ -70,14 +77,21 @@ export class InputManager {
     this._onKeyUp = (e) => {
       this.keys[e.code] = false;
     };
+    // The browser never sends the key-up when the window loses focus.
+    this._releaseKeys = () => { this.keys = Object.create(null); };
+    this._onVisibility = () => { if (document.hidden) this._releaseKeys(); };
 
     window.addEventListener("keydown", this._onKeyDown);
     window.addEventListener("keyup", this._onKeyUp);
+    window.addEventListener("blur", this._releaseKeys);
+    document.addEventListener("visibilitychange", this._onVisibility);
   }
 
   destroy() {
     window.removeEventListener("keydown", this._onKeyDown);
     window.removeEventListener("keyup", this._onKeyUp);
+    window.removeEventListener("blur", this._releaseKeys);
+    document.removeEventListener("visibilitychange", this._onVisibility);
   }
 
   setActiveDevice(device) {
@@ -102,7 +116,8 @@ export class InputManager {
 
   /** Poll keyboard + Gamepad API once per 60Hz tick. */
   poll() {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    // Connected pads fill the player slots in order. The browser's own index can have gaps.
+    const pads = Array.from(navigator.getGamepads?.() ?? []).filter((gp) => gp && gp.connected);
 
     for (let pi = 0; pi < this.maxPlayers; pi++) {
       this.prev[pi] = this.curr[pi];
@@ -120,7 +135,7 @@ export class InputManager {
 
       // Standard Gamepad API mapping
       const gp = pads[pi];
-      if (gp && gp.connected) {
+      if (gp) {
         let padMask = 0;
         const axX = gp.axes[0] || 0;
         const axY = gp.axes[1] || 0;
