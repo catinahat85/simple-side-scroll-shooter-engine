@@ -62,6 +62,8 @@ export class InputManager {
     this.externalMask = new Uint16Array(this.maxPlayers);
     this.externalTaps = new Uint16Array(this.maxPlayers); // presses not yet seen by poll()
 
+    this._remote = new Array(this.maxPlayers).fill(false);
+
     /** Device used most recently: "keyboard", "gamepad", or "touch". */
     this.activeDevice = window.matchMedia?.("(pointer: coarse)").matches ? "touch" : "keyboard";
     this._deviceListeners = new Set();
@@ -114,6 +116,17 @@ export class InputManager {
     }
   }
 
+  /**
+   * Mark a slot as played over the network. It then listens only to setExternalMask(), so a second
+   * gamepad or the player 2 keys on this machine can't move a guest's fighter.
+   */
+  setRemote(playerIndex, on = true) {
+    if (playerIndex < 0 || playerIndex >= this.maxPlayers || this._remote[playerIndex] === on) return;
+    this._remote[playerIndex] = on;
+    this.externalMask[playerIndex] = 0;
+    this.externalTaps[playerIndex] = 0;
+  }
+
   /** Poll keyboard + Gamepad API once per 60Hz tick. */
   poll() {
     // Connected pads fill the player slots in order. The browser's own index can have gaps.
@@ -126,7 +139,7 @@ export class InputManager {
       this.externalTaps[pi] = 0;
 
       // Keyboard mapping
-      const km = this.keyMaps[pi];
+      const km = this._remote[pi] ? null : this.keyMaps[pi];
       if (km) {
         for (const code in km) {
           if (this.keys[code]) mask |= km[code];
@@ -134,7 +147,7 @@ export class InputManager {
       }
 
       // Standard Gamepad API mapping
-      const gp = pads[pi];
+      const gp = this._remote[pi] ? null : pads[pi];
       if (gp) {
         let padMask = 0;
         const axX = gp.axes[0] || 0;

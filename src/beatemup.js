@@ -5,6 +5,9 @@
 
 import { BTN } from "./input.js";
 
+const SHOT_GAP = 40;    // ticks between two enemies taking aim
+const SHOT_REST = 150;  // ticks before the same enemy may shoot again
+
 export class BeatEmUpWorld {
   constructor(options = {}) {
     this.screenW = options.screenW || 256;
@@ -23,12 +26,17 @@ export class BeatEmUpWorld {
     this.particles = [];
     this.popups = [];
     this._nextId = 1;
+    this._shotGap = 0;
   }
 
   floorY(y, pad = 4) {
     return Math.max(this.playTop + pad, Math.min(this.playBottom - pad, y));
   }
 
+  /**
+   * Enemy options: dmg, windup (ticks of warning before a swing), and for shooters ranged: true
+   * with standoff, shotRange, shotSpeed and shotColor.
+   */
   createFighter(opts = {}) {
     return {
       id: this._nextId++,
@@ -45,7 +53,7 @@ export class BeatEmUpWorld {
       speedX: opts.speedX ?? 1.85,
       speedY: opts.speedY ?? 1.15,
       jumpVel: opts.jumpVel ?? 4.3,
-      state: "idle", // idle | walk | dash | jump | jumpkick | attack | special | hurt | down
+      state: "idle", // idle | walk | dash | jump | jumpkick | windup | attack | special | hurt | down
       stateT: 0,
       animT: 0,
       invulnT: 0,
@@ -63,6 +71,17 @@ export class BeatEmUpWorld {
       shield: !!opts.shield,
       guard: false,
       airHits: 0,
+      dmg: opts.isBoss ? 13 : 10,
+      windup: opts.isBoss ? 20 : 18,
+      aiT: 20 + Math.floor(Math.random() * 35), // ticks until the next attack decision
+      atkDidHit: false,
+      ranged: false,
+      standoff: opts.ranged ? 76 : 24,
+      shotRange: 120,
+      shotSpeed: 2.3,
+      shotColor: "#ffb703",
+      shotAim: false,
+      shotRest: 0,
       flankSide: opts.flankSide ?? (Math.random() < 0.5 ? 1 : -1),
       ...opts,
     };
@@ -123,7 +142,7 @@ export class BeatEmUpWorld {
     if (p.state === "hurt") {
       p.x += p.vx;
       p.vx *= 0.82;
-      if (--p.stateT <= 0) p.state = "idle";
+      if (--p.stateT <= 0) p.state = p.z > 0 ? "jump" : "idle";
       this.clampToCamera(p);
       return;
     }
@@ -147,7 +166,8 @@ export class BeatEmUpWorld {
       p.stateT--;
       p.floorT = p.z > 0 ? 0 : p.floorT + 1;
       if (p.hp > 0) p.invulnT = Math.max(p.invulnT, 2);
-      if (p.stateT <= 0 && p.z === 0 && p.floorT >= 36) {
+      // At 0 HP the player stays down. Restore p.hp and they get up again.
+      if (p.hp > 0 && p.stateT <= 0 && p.z === 0 && p.floorT >= 36) {
         p.state = "idle";
         p.floorT = 0;
         p.invulnT = 65; // Classic get-up invulnerability
@@ -352,13 +372,135 @@ export class BeatEmUpWorld {
     }
   }
 
-  /** Lightweight flanking AI with sibling separation so enemies never stack on one pixel */
+  /**
+   * Hurt a player. Returns false when the hit is ignored (already out, invulnerable, or mid-special).
+   * At 0 HP the player stays down until your game restores p.hp.
+   */
+  damagePlayer(p, dmg, knockDir, knockdown, engine) {
+    if (p.hp <= 0 || p.invulnT > 0 || p.state === "special") return false;
+    p.hp = Math.max(0, p.hp - dmg);
+    p.flashT = 8;
+    p.comboStep = 0;
+    p.comboBuffer = false;
+    if (engine) {
+      engine.hitstop(3);
+      engine.shake(6, 2);
+    }
+    this.spawnPopup(p.x, p.y - 34, `-${dmg}`, "#ff4d6d");
+
+    if (p.hp <= 0 || knockdown) {
+      p.state = "down";
+      p.stateT = 30;
+      p.floorT = 0;
+      p.launchB = 0;
+      p.vx = knockDir * 2.3;
+      p.vz = p.hp <= 0 ? 2.8 : 2.4;
+      p.invulnT = 50;
+    } else {
+      p.state = "hurt";
+      p.stateT = 14;
+      p.vx = knockDir * 1.3;
+      p.invulnT = 26;
+    }
+    return true;
+  }
+
+  /** Closest player still standing, or null. Depth counts double because lanes are narrow. */
+  nearestPlayer(x, y) {
+    let best = null;
+    let bestDist = Infinity;
+    for (const p of this.players) {
+      if (p.hp <= 0) continue;
+      const d = Math.abs(p.x - x) + Math.abs(p.y - y) * 2;
+      if (d < bestDist) { bestDist = d; best = p; }
+    }
+    return best;
+  }
+
+  /** Shooters take turns: a short gap between shots and a cap that grows with the player count. */
+  _canShoot(e) {
+    if (this._shotGap > 0 || e.shotRest > 0) return false;
+    const aiming = this.enemies.filter((o) => o.state === "windup" && o.shotAim).length;
+    const standing = this.players.filter((p) => p.hp > 0).length;
+    return this.projectiles.length + aiming < 1 + Math.ceil(standing / 2);
+  }
+
+  /** Start a windup if the target is in reach. */
+  _tryAttack(e, target) {
+    if (--e.aiT > 0) return;
+    e.aiT = 14;
+    if (e.x <= this.camX + 6 || e.x >= this.camX + this.screenW - 6) return; // never from off screen
+    const dx = Math.abs(target.x - e.x);
+    const dy = Math.abs(target.y - e.y);
+    const melee = dx <= (e.isBoss ? 40 : 30) && dy <= 13;
+    if (!melee && !(e.ranged && dx < e.shotRange && dy <= 14 && this._canShoot(e))) return;
+
+    e.shotAim = !melee;
+    if (e.shotAim) {
+      this._shotGap = SHOT_GAP;
+      e.shotRest = SHOT_REST;
+    }
+    e.state = "windup";
+    e.stateT = e.windup;
+    if (Math.random() < 0.35) e.flankSide *= -1;
+  }
+
+  _updateAttack(e, engine) {
+    e.stateT--;
+    if (e.state === "windup") {
+      if (e.stateT > 0) return;
+      e.state = "attack";
+      e.stateT = e.isBoss ? 18 : 14;
+      e.atkDidHit = e.shotAim;
+      if (e.shotAim) {
+        this.projectiles.push({
+          x: e.x + e.dir * 12, y: e.y, vx: e.dir * e.shotSpeed,
+          dmg: e.dmg, life: 110, color: e.shotColor,
+        });
+      }
+      return;
+    }
+
+    if (!e.atkDidHit && e.stateT >= 5 && e.stateT <= 12) {
+      const reach = e.isBoss ? 34 : 24;
+      const hx = e.x + e.dir * (reach * 0.55);
+      for (const p of this.players) {
+        if (Math.abs(p.x - hx) <= reach * 0.65 && Math.abs(p.y - e.y) <= 13 && p.z < 18 &&
+            this.damagePlayer(p, e.dmg, e.dir, e.isBoss, engine)) {
+          e.atkDidHit = true;
+        }
+      }
+    }
+    if (e.stateT <= 0) {
+      e.state = "idle";
+      e.aiT = e.isBoss ? 28 : 32 + Math.floor(Math.random() * 26);
+    }
+  }
+
+  /** Move enemy shots and hit players. Call once per tick if any enemy is ranged. */
+  updateProjectiles(engine) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const s = this.projectiles[i];
+      s.x += s.vx;
+      s.life--;
+      const hit = this.players.find((p) =>
+        p.hp > 0 && Math.abs(s.x - p.x) < 12 && Math.abs(s.y - p.y) < 11 && p.z < 16);
+      if (hit) this.damagePlayer(hit, s.dmg, Math.sign(s.vx), false, engine);
+      if (hit || s.life <= 0 || s.x < this.camX - 20 || s.x > this.camX + this.screenW + 20) {
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  /** Flanking AI: chase the nearest player, telegraph, then strike or shoot. Siblings keep apart. */
   updateEnemies(engine) {
+    if (this._shotGap > 0) this._shotGap--;
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
       e.animT++;
       if (e.invulnT > 0) e.invulnT--;
       if (e.flashT > 0) e.flashT--;
+      if (e.shotRest > 0) e.shotRest--;
       this.stepGravity(e, engine);
 
       if (e.state === "hurt" || e.state === "down") {
@@ -371,13 +513,24 @@ export class BeatEmUpWorld {
         continue;
       }
 
-      const target = this.players[0];
-      if (!target) continue;
+      if (e.state === "windup" || e.state === "attack") {
+        this._updateAttack(e, engine);
+        continue;
+      }
+
+      const target = this.nearestPlayer(e.x, e.y);
+      if (!target) { e.state = "idle"; continue; }
 
       const distX = target.x - e.x;
       e.dir = distX >= 0 ? 1 : -1;
 
-      const desiredX = target.x + e.flankSide * 26;
+      // Player near the screen edge: take the side with room, because nobody attacks from off screen.
+      const side = target.x + e.flankSide * e.standoff;
+      if (side < this.camX + 8 || side > this.camX + this.screenW - 8) {
+        e.flankSide = target.x < this.camX + this.screenW / 2 ? 1 : -1;
+      }
+
+      const desiredX = target.x + e.flankSide * e.standoff;
       const desiredY = target.y + ((i % 3) - 1) * 5;
       let moved = false;
 
@@ -404,6 +557,7 @@ export class BeatEmUpWorld {
       }
 
       e.y = Math.max(this.playTop, Math.min(this.playBottom, e.y));
+      this._tryAttack(e, target);
     }
   }
 
