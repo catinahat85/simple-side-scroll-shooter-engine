@@ -39,6 +39,7 @@ The 2D side-scroll and shooter mode from `demo/`, drawn with placeholder shapes.
   - 4-hit buffered ground combos, double-tap dashing, airborne jump kicks, and AoE specials.
   - Axis-aligned melee hitboxes with per-swing `Set` multi-hit prevention, directional shields, boss aerial guard reads, solid cylinder body-blocking, and flanking AI with sibling separation.
   - Enemies chase the nearest player, telegraph each attack, then strike or shoot. Shooters take turns.
+  - Waves that lock the camera and grow with the player count, lives per player, and an eased co-op camera.
 - **2D Side-Scroll & Shooter Engine (`src/sidescroll.js`)**:
   - Axis-separated 2D tile-grid AABB collision (`#` solid tiles, `-` one-way platforms).
   - Coyote time, jump buffering, variable jump height, drop-through platforms, springs, moving lifts, and pushable falling crates.
@@ -195,7 +196,30 @@ world.updateProjectiles(engine); // needed when any enemy is ranged
 - An enemy's `state` is `"windup"` before a swing or shot, so draw a warning then. `windup` sets its length in ticks.
 - Players dodge by jumping, changing lanes, or hitting the enemy first. A boss strike knocks players down.
 - Call `world.damagePlayer(player, dmg, knockDir, knockdown, engine)` for your own hazards.
-- A player at 0 HP stays down. Set `player.hp` to bring them back.
+
+### Waves and lives
+
+```js
+const world = new BeatEmUpWorld({
+  stageWidth: 1200,
+  onWaveClear: (index, isLast) => (isLast ? stageClear() : showGoArrow()),
+  onLifeLost: (player) => { if (world.allOut()) showContinue(); },
+});
+world.players.push(world.createFighter({ x: 64, lives: 3 }));
+world.setWaves([
+  { x: 200, enemies: [{ hp: 40 }, { hp: 30, ranged: true }] },
+  { x: 900, enemies: [{ hp: 200, isBoss: true }] },
+]);
+
+// Every tick, after the updates above
+world.updateCamera();
+world.updateWaves();
+```
+
+- The camera locks when it reaches a wave's `x` and unlocks when every enemy is gone. List waves from left to right.
+- Each extra player adds 75% more enemies. Change the share with `foesPerPlayer`. Bosses and enemies with `noScale: true` are never copied.
+- Co-op caps the enemies on screen at 5 plus 2 per player, and the rest wait their turn. Set `maxFoes` to change the cap.
+- Losing all HP costs a life and refills HP. A player with no lives left stays down until you call `world.rejoin(player)`.
 
 ## Online Multiplayer
 

@@ -7,6 +7,8 @@ import { BTN } from "./input.js";
 
 const SHOT_GAP = 40;    // ticks between two enemies taking aim
 const SHOT_REST = 150;  // ticks before the same enemy may shoot again
+const CORNER_WAIT = 36; // ticks between two enemies from the same corner
+const QUEUE_GAP = 16;   // ticks between queued enemies once there is room for them
 
 export class BeatEmUpWorld {
   constructor(options = {}) {
@@ -27,6 +29,20 @@ export class BeatEmUpWorld {
     this.popups = [];
     this._nextId = 1;
     this._shotGap = 0;
+
+    // Waves: see setWaves()
+    this.waves = [];
+    this.waveIndex = 0;
+    this.foesPerPlayer = options.foesPerPlayer ?? 0.75; // extra enemies per extra player, as a share of the wave
+    this.maxFoes = options.maxFoes ?? null;             // on screen at once. Default: no cap solo, 5 + 2 per player in co-op
+    this._waveQueue = [];
+    this._queueT = 0;
+    this._extraFoes = 0;
+    this._corner = 0;
+
+    this.onWaveStart = options.onWaveStart || (() => {}); // (index)
+    this.onWaveClear = options.onWaveClear || (() => {}); // (index, isLast)
+    this.onLifeLost = options.onLifeLost || (() => {});   // (player), out of the fight when player.lives is 0
   }
 
   floorY(y, pad = 4) {
@@ -36,6 +52,7 @@ export class BeatEmUpWorld {
   /**
    * Enemy options: dmg, windup (ticks of warning before a swing), and for shooters ranged: true
    * with standoff, shotRange, shotSpeed and shotColor.
+   * Player option: lives (default 1).
    */
   createFighter(opts = {}) {
     return {
@@ -48,6 +65,8 @@ export class BeatEmUpWorld {
       dir: opts.dir ?? 1,
       hp: opts.hp ?? 100,
       maxHp: opts.hp ?? 100,
+      lives: opts.lives ?? 1,
+      startLives: opts.lives ?? 1,
       power: opts.power ?? 50,
       maxPower: 100,
       speedX: opts.speedX ?? 1.85,
@@ -82,6 +101,9 @@ export class BeatEmUpWorld {
       shotColor: "#ffb703",
       shotAim: false,
       shotRest: 0,
+      enterT: 0,  // ticks to wait before walking in
+      laneT: 0,   // ticks to keep to laneY on the way in
+      laneY: 0,
       flankSide: opts.flankSide ?? (Math.random() < 0.5 ? 1 : -1),
       ...opts,
     };
@@ -374,7 +396,8 @@ export class BeatEmUpWorld {
 
   /**
    * Hurt a player. Returns false when the hit is ignored (already out, invulnerable, or mid-special).
-   * At 0 HP the player stays down until your game restores p.hp.
+   * Losing all HP costs a life and refills HP. With no lives left the player stays down until
+   * rejoin(), or until your game restores p.hp.
    */
   damagePlayer(p, dmg, knockDir, knockdown, engine) {
     if (p.hp <= 0 || p.invulnT > 0 || p.state === "special") return false;
@@ -388,13 +411,14 @@ export class BeatEmUpWorld {
     }
     this.spawnPopup(p.x, p.y - 34, `-${dmg}`, "#ff4d6d");
 
-    if (p.hp <= 0 || knockdown) {
+    const lostLife = p.hp <= 0;
+    if (lostLife || knockdown) {
       p.state = "down";
       p.stateT = 30;
       p.floorT = 0;
       p.launchB = 0;
       p.vx = knockDir * 2.3;
-      p.vz = p.hp <= 0 ? 2.8 : 2.4;
+      p.vz = lostLife ? 2.8 : 2.4;
       p.invulnT = 50;
     } else {
       p.state = "hurt";
@@ -402,7 +426,102 @@ export class BeatEmUpWorld {
       p.vx = knockDir * 1.3;
       p.invulnT = 26;
     }
+
+    if (lostLife) {
+      p.lives = Math.max(0, p.lives - 1);
+      if (p.lives > 0) {
+        p.hp = p.maxHp;
+        p.power = Math.max(p.power, 33);
+        p.invulnT = 100;
+      }
+      this.onLifeLost(p);
+    }
     return true;
+  }
+
+  /** True when every player is out of lives and HP. */
+  allOut() {
+    return this.players.length > 0 && this.players.every((p) => p.hp <= 0);
+  }
+
+  /** Bring back a player who is out, with a fresh set of lives. */
+  rejoin(p, lives = p.startLives) {
+    p.lives = lives;
+    p.hp = p.maxHp;
+    p.power = Math.max(p.power, 66);
+    p.state = "idle";
+    p.stateT = p.floorT = p.launchB = 0;
+    p.z = p.vz = p.vx = 0;
+    p.invulnT = 90;
+  }
+
+  /**
+   * Set the stage's fights, in order from left to right:
+   * [{ x: 200, enemies: [{ hp: 40 }, { hp: 30, ranged: true }] }, { x: 500, enemies: [{ hp: 200, isBoss: true }] }]
+   * The camera locks when it reaches x and unlocks when every enemy is gone. Each enemy is a set of
+   * createFighter() options. Co-op adds copies, except of bosses and enemies marked noScale: true.
+   */
+  setWaves(waves) {
+    const maxCam = Math.max(0, this.stageWidth - this.screenW);
+    this.waves = waves.map((w) => ({ ...w, x: Math.max(0, Math.min(maxCam, w.x)) }));
+    this.waveIndex = 0;
+    this.camLocked = false;
+    this._waveQueue = [];
+    this._extraFoes = 0;
+  }
+
+  /** Lock, spawn and unlock. Call once per tick after updateCamera(). */
+  updateWaves() {
+    const wave = this.waves[this.waveIndex];
+    if (!wave) return;
+
+    if (!this.camLocked) {
+      if (this.camX < wave.x) return;
+      this.camLocked = true;
+      const list = this._scaleWave(wave.enemies);
+      list.splice(0, this._foeCap()).forEach((o, i) => this._spawnFromCorner(o, Math.floor(i / 4) * CORNER_WAIT));
+      this._waveQueue = list;
+      this._queueT = 0;
+      this.onWaveStart(this.waveIndex);
+      return;
+    }
+
+    if (this._waveQueue.length) {
+      if (++this._queueT >= QUEUE_GAP && this.enemies.length < this._foeCap()) {
+        this._queueT = 0;
+        this._spawnFromCorner(this._waveQueue.shift());
+      }
+    } else if (this.enemies.length === 0) {
+      const cleared = this.waveIndex++;
+      this.camLocked = false;
+      this.onWaveClear(cleared, this.waveIndex >= this.waves.length);
+    }
+  }
+
+  _foeCap() {
+    const n = this.players.length;
+    return Math.max(1, this.maxFoes ?? (n > 1 ? 5 + 2 * n : Infinity));
+  }
+
+  /** Extra enemies for extra players. Fractions carry over to the next wave. */
+  _scaleWave(enemies) {
+    const pool = enemies.filter((o) => !o.isBoss && !o.noScale);
+    const list = [...enemies];
+    this._extraFoes += pool.length * this.foesPerPlayer * Math.max(0, this.players.length - 1);
+    for (let i = 0; this._extraFoes >= 1 && pool.length; i++, this._extraFoes--) list.push(pool[i % pool.length]);
+    return list;
+  }
+
+  /** Enemies take turns coming in from the four corners of the floor. */
+  _spawnFromCorner(opts, enterT = 0) {
+    const corner = this._corner++ % 4;
+    const side = corner % 2 ? 1 : -1;
+    const y = corner < 2 ? this.playTop + 4 : this.playBottom - 4;
+    this.enemies.push(this.createFighter({
+      x: side > 0 ? this.camX + this.screenW + 20 : this.camX - 20,
+      y, dir: -side, flankSide: side, enterT, laneT: 300, laneY: y,
+      ...opts,
+    }));
   }
 
   /** Closest player still standing, or null. Depth counts double because lanes are narrow. */
@@ -518,6 +637,8 @@ export class BeatEmUpWorld {
         continue;
       }
 
+      if (e.enterT > 0) { e.enterT--; e.state = "idle"; continue; }
+
       const target = this.nearestPlayer(e.x, e.y);
       if (!target) { e.state = "idle"; continue; }
 
@@ -531,7 +652,8 @@ export class BeatEmUpWorld {
       }
 
       const desiredX = target.x + e.flankSide * e.standoff;
-      const desiredY = target.y + ((i % 3) - 1) * 5;
+      if (e.laneT > 0) e.laneT = Math.abs(distX) < e.standoff + 36 ? 0 : e.laneT - 1;
+      const desiredY = e.laneT > 0 ? e.laneY : target.y + ((i % 3) - 1) * 5;
       let moved = false;
 
       if (Math.abs(desiredX - e.x) > 4) {
@@ -565,12 +687,17 @@ export class BeatEmUpWorld {
     this.popups.push({ x, y, text, color, life: 36 });
   }
 
+  /** Ease forward with the players still standing, and stop at the next wave. Never scrolls back. */
   updateCamera() {
-    if (this.camLocked || this.players.length === 0) return;
-    const leadX = Math.max(...this.players.map((p) => p.x));
-    const targetCam = leadX - this.screenW * 0.42;
-    if (targetCam > this.camX) {
-      this.camX = Math.min(this.stageWidth - this.screenW, targetCam);
-    }
+    const xs = this.players.filter((p) => p.hp > 0).map((p) => p.x);
+    if (this.camLocked || xs.length === 0) return;
+    const coop = xs.length > 1;
+    const leadX = Math.max(...xs);
+    const avgX = xs.reduce((sum, x) => sum + x, 0) / xs.length;
+    const anchorX = avgX * 0.65 + leadX * 0.35; // in co-op the leader can't drag everyone else along
+    const stop = Math.min(this.stageWidth - this.screenW, this.waves[this.waveIndex]?.x ?? Infinity);
+    const delta = Math.min(stop, anchorX - this.screenW * 0.42) - this.camX;
+    if (delta <= 0) return;
+    this.camX += delta < 0.25 ? delta : Math.min(coop ? 1.8 : 2.4, delta * (coop ? 0.055 : 0.075));
   }
 }

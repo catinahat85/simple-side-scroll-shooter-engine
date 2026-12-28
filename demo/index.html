@@ -175,12 +175,15 @@ function createSideScrollScene() {
 }
 
 function createBeatEmUpScene() {
-  const world = new BeatEmUpWorld({ stageWidth: 800 });
-  const player = world.createFighter({ x: 64, y: 174 });
+  let cleared = false;
+  const world = new BeatEmUpWorld({ stageWidth: 800, onWaveClear: (_i, last) => { cleared = last; } });
+  const player = world.createFighter({ x: 64, y: 174, lives: 3 });
   world.players.push(player);
-  world.enemies.push(world.createFighter({ x: 180, y: 162, hp: 50, flankSide: 1 }));
-  world.enemies.push(world.createFighter({ x: 210, y: 192, hp: 50, flankSide: -1, ranged: true }));
-  world.enemies.push(world.createFighter({ x: 230, y: 174, hp: 90, isBoss: true, guard: true }));
+  world.setWaves([
+    { x: 0, enemies: [{ hp: 40 }, { hp: 40 }] },
+    { x: 220, enemies: [{ hp: 40 }, { hp: 30, ranged: true }, { hp: 40 }] },
+    { x: 540, enemies: [{ hp: 90, isBoss: true, guard: true }, { hp: 30, ranged: true }] },
+  ]);
 
   return {
     update(eng) {
@@ -188,8 +191,9 @@ function createBeatEmUpScene() {
       world.updatePlayer(player, input.curr[0], input.down[0], eng);
       world.updateEnemies(eng);
       world.updateProjectiles(eng);
-      if (player.hp <= 0 && player.floorT > 90) eng.setScene(createBeatEmUpScene());
+      if (world.allOut() && player.floorT > 90) eng.setScene(createBeatEmUpScene());
       world.updateCamera();
+      world.updateWaves();
       for (let i = world.popups.length - 1; i >= 0; i--) {
         world.popups[i].y -= 0.4;
         if (--world.popups[i].life <= 0) world.popups.splice(i, 1);
@@ -244,7 +248,10 @@ function createBeatEmUpScene() {
 
       ctx.fillStyle = "#f8fafc";
       ctx.font = "8px monospace";
-      ctx.fillText(`MODE: 2.5D BRAWLER | HP: ${player.hp} | PWR: ${player.power} | FOES: ${world.enemies.length}`, 6, 12);
+      const wave = Math.min(world.waveIndex + 1, world.waves.length);
+      ctx.fillText(`HP: ${player.hp} | LIVES: ${player.lives} | PWR: ${player.power} | WAVE: ${wave}/${world.waves.length}`, 6, 12);
+      if (cleared) ctx.fillText("STAGE CLEAR!", 98, 60);
+      else if (!world.camLocked && world.waveIndex > 0) ctx.fillText("GO >>", 220, 60);
     },
   };
 }
